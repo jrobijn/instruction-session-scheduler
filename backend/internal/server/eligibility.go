@@ -91,7 +91,8 @@ func loadEligibility(q db.Querier, loc *time.Location, sessionID int64, date str
 
 // eligibleQueue loads the students who can be invited to a session (see
 // sessionEligibility.allows), in queue order with ties broken by the session id. loc is the
-// club's timezone (see Server.clubLocation; look it up before starting a transaction).
+// club's timezone (see clubLocation): read it through q, as s.db can't be used while a
+// transaction is open.
 func eligibleQueue(q db.Querier, loc *time.Location, sessionID int64, date string, timetableID int64) ([]queue.Member, error) {
 	e, err := loadEligibility(q, loc, sessionID, date, timetableID)
 	if err != nil {

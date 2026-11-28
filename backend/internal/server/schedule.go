@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -51,12 +50,19 @@ type plannedInvitation struct {
 	log       batchLog
 }
 
-// planSchedule plans the schedule of session, which must pass unschedulable. It first deletes
-// the session's auto-generated invitations, as regenerating replaces them: the caller commits
-// tx to keep the plan, or rolls it back to only look at it. problem is a message for a 400
-// when the session can't be scheduled. loc and clubDays are the club's settings (look them up
-// before starting tx; see Server.clubLocation).
-func planSchedule(tx *sqlx.Tx, session Session, loc *time.Location, clubDays string) (plan schedulePlan, problem string, err error) {
+// planSchedule plans the schedule of session. Unless the session can't be scheduled, it first
+// deletes the session's auto-generated invitations, as regenerating replaces them: the caller
+// commits tx to keep the plan, or rolls it back to only look at it. problem is a message for a
+// 400 when the session can't be scheduled; then nothing has been changed.
+func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem string, err error) {
+	if session.Status != "draft" && session.Status != "scheduled" {
+		return plan, "A schedule can only be generated before invitations are sent", nil
+	}
+
+	if session.TimetableID == nil {
+		return plan, "No timetable attached to this session", nil
+	}
+
 	timetableID := *session.TimetableID
 	instructorCount, err := db.Get[int64](tx, "SELECT COUNT(*) FROM session_slots WHERE session_id = ? AND removed = 0", session.ID)
 	if err != nil {
@@ -162,7 +168,8 @@ func planSchedule(tx *sqlx.Tx, session Session, loc *time.Location, clubDays str
 		return plan, "", err
 	}
 
-	eligible, err := eligibleQueue(tx, loc, session.ID, session.Date, timetableID)
+	days := clubDays(tx)
+	eligible, err := eligibleQueue(tx, clubLocation(tx), session.ID, session.Date, timetableID)
 	if err != nil {
 		return plan, "", err
 	}
@@ -211,7 +218,7 @@ func planSchedule(tx *sqlx.Tx, session Session, loc *time.Location, clubDays str
 					GroupName:            groupName[p.GroupID],
 					GroupColor:           groupColor[p.GroupID],
 					PreferredTimeslots:   prefs.startTimes(st.ID, timeslots),
-					PreferredDays:        preferredDays(st.PreferredDays, clubDays),
+					PreferredDays:        preferredDays(st.PreferredDays, days),
 					BuddyPlacedNear:      buddyOf,
 				},
 				GroupQuota: quota,
@@ -221,20 +228,6 @@ func planSchedule(tx *sqlx.Tx, session Session, loc *time.Location, clubDays str
 	}
 
 	return plan, "", nil
-}
-
-// unschedulable returns why no schedule can be planned for session (a message for a 400), or
-// "" if one can.
-func unschedulable(session Session) string {
-	if session.Status != "draft" && session.Status != "scheduled" {
-		return "A schedule can only be generated before invitations are sent"
-	}
-
-	if session.TimetableID == nil {
-		return "No timetable attached to this session"
-	}
-
-	return ""
 }
 
 func (s *Server) handleGenerateSchedule(w http.ResponseWriter, r *http.Request) error {
@@ -253,14 +246,6 @@ func (s *Server) handleGenerateSchedule(w http.ResponseWriter, r *http.Request) 
 		return nil
 	}
 
-	if problem := unschedulable(session); problem != "" {
-		httpx.Error(w, http.StatusBadRequest, problem)
-		return nil
-	}
-
-	clubDays := clubDays(s.db)
-	loc := clubLocation(s.db)
-
 	// From here on everything runs in one transaction, so a failed regeneration leaves the
 	// current schedule in place. No queries on s.db until it is committed (see db.Open).
 	tx, err := s.db.Beginx()
@@ -269,7 +254,7 @@ func (s *Server) handleGenerateSchedule(w http.ResponseWriter, r *http.Request) 
 	}
 	defer tx.Rollback() // no-op after Commit
 
-	plan, problem, err := planSchedule(tx, session, loc, clubDays)
+	plan, problem, err := planSchedule(tx, session)
 	if err != nil {
 		return err
 	}
@@ -329,14 +314,6 @@ func (s *Server) handleSchedulePreview(w http.ResponseWriter, r *http.Request) e
 		return nil
 	}
 
-	if problem := unschedulable(session); problem != "" {
-		httpx.Error(w, http.StatusBadRequest, problem)
-		return nil
-	}
-
-	clubDays := clubDays(s.db)
-	loc := clubLocation(s.db)
-
 	// planSchedule deletes the current auto-generated invitations; the preview only rolls back.
 	tx, err := s.db.Beginx()
 	if err != nil {
@@ -344,7 +321,7 @@ func (s *Server) handleSchedulePreview(w http.ResponseWriter, r *http.Request) e
 	}
 	defer tx.Rollback()
 
-	plan, problem, err := planSchedule(tx, session, loc, clubDays)
+	plan, problem, err := planSchedule(tx, session)
 	if err != nil {
 		return err
 	}
@@ -355,7 +332,7 @@ func (s *Server) handleSchedulePreview(w http.ResponseWriter, r *http.Request) e
 
 	// The queues as the plan saw them (same eligibility and tie breaking as eligibleQueue),
 	// with what the plan does with each student.
-	elig, err := loadEligibility(tx, loc, sessionID, session.Date, *session.TimetableID)
+	elig, err := loadEligibility(tx, clubLocation(tx), sessionID, session.Date, *session.TimetableID)
 	if err != nil {
 		return err
 	}
