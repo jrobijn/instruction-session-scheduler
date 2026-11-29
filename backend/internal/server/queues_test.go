@@ -42,8 +42,8 @@ func TestTimetableQueues(t *testing.T) {
 	}
 
 	group := res["groups"].([]any)[0].(map[string]any)
-	if group["percentage"] != 100.0 || group["slots"] != nil {
-		t.Fatalf("group = %v, want percentage 100 and no slots", group)
+	if group["percentage"] != 100.0 {
+		t.Fatalf("group = %v, want percentage 100", group)
 	}
 
 	reasons := map[string]any{}
@@ -57,8 +57,8 @@ func TestTimetableQueues(t *testing.T) {
 	}
 
 	e := previewEntry(t, res, "First")
-	if e["schedule"] != nil || fmt.Sprint(e["preferred_timeslots"]) != "[19:00]" {
-		t.Fatalf("First = %v, want no schedule and preference [19:00]", e)
+	if fmt.Sprint(e["preferred_timeslots"]) != "[19:00]" {
+		t.Fatalf("First = %v, want preference [19:00]", e)
 	}
 
 	// Being on a session's schedule doesn't take anyone out of the queue (their turn moves them

@@ -583,7 +583,7 @@ func previewQueue(t *testing.T, res map[string]any, group string) []string {
 			}
 
 			name := e["first_name"].(string)
-			if scheduled(e)["invited"] == true {
+			if scheduled(res, e)["outcome"] == "invited" {
 				name += "+"
 			}
 
@@ -597,9 +597,12 @@ func previewQueue(t *testing.T, res map[string]any, group string) []string {
 	return nil
 }
 
-// scheduled returns what a preview entry says generating would do with the student.
-func scheduled(e map[string]any) map[string]any {
-	s, _ := e["schedule"].(map[string]any)
+// scheduled returns what a preview says generating would do with the student of a queue entry:
+// nil if they don't get a spot, or if res is not a preview (the timetable's queues).
+func scheduled(res map[string]any, e map[string]any) map[string]any {
+	schedule, _ := res["schedule"].(map[string]any)
+	students, _ := schedule["students"].(map[string]any)
+	s, _ := students[fmt.Sprintf("%.0f", e["id"])].(map[string]any)
 	return s
 }
 
@@ -652,25 +655,23 @@ func TestSchedulePreviewMatchesGenerate(t *testing.T) {
 
 	gen := f.generate().status(http.StatusOK).object()
 	wantInvited(t, f.placements(), previewed...)
-	if res["total_slots"] != gen["total_slots"] || res["students_invited"] != gen["students_invited"] {
-		t.Fatalf("preview counts %v/%v, generated %v/%v", res["total_slots"], res["students_invited"], gen["total_slots"], gen["students_invited"])
+	schedule := res["schedule"].(map[string]any)
+	if schedule["total_slots"] != gen["total_slots"] || schedule["students_invited"] != gen["students_invited"] {
+		t.Fatalf("preview counts %v/%v, generated %v/%v", schedule["total_slots"], schedule["students_invited"], gen["total_slots"], gen["students_invited"])
 	}
 
-	for _, raw := range res["groups"].([]any) {
-		g := raw.(map[string]any)
-		if g["group_name"] == "A" && g["slots"] != 4.0 {
-			t.Fatalf("A has %v slots, want 4", g["slots"])
-		}
+	if slots := schedule["slots"].(map[string]any)[fmt.Sprint(a)]; slots != 4.0 {
+		t.Fatalf("A has %v slots, want 4", slots)
 	}
 
-	if e := scheduled(previewEntry(t, res, "B0")); e["invited"] != true || e["overflow"] != false {
+	if e := scheduled(res, previewEntry(t, res, "B0")); e["outcome"] != "invited" || e["overflow"] != false {
 		t.Fatalf("B0 = %v, want invited within quota", e)
 	}
 
 	overflow := 0
 	for _, raw := range res["groups"].([]any) {
 		for _, rawEntry := range raw.(map[string]any)["queue"].([]any) {
-			if scheduled(rawEntry.(map[string]any))["overflow"] == true {
+			if scheduled(res, rawEntry.(map[string]any))["overflow"] == true {
 				overflow++
 			}
 		}
@@ -726,8 +727,8 @@ func TestSchedulePreviewQueue(t *testing.T) {
 	for _, raw := range res["groups"].([]any) {
 		for _, rawEntry := range raw.(map[string]any)["unavailable"].([]any) {
 			e := rawEntry.(map[string]any)
-			if e["queue_position"] != nil || e["schedule"] != nil {
-				t.Fatalf("unavailable %s: position %v, schedule %v", e["first_name"], e["queue_position"], e["schedule"])
+			if e["queue_position"] != nil || scheduled(res, e) != nil {
+				t.Fatalf("unavailable %s: position %v, schedule %v", e["first_name"], e["queue_position"], scheduled(res, e))
 			}
 
 			unavailable[e["first_name"].(string)] = e["unavailable"]
@@ -766,17 +767,17 @@ func TestSchedulePreviewTimeslotPreferences(t *testing.T) {
 	}
 
 	e := previewEntry(t, res, "First")
-	if scheduled(e)["start_time"] != "18:00" || fmt.Sprint(e["preferred_timeslots"]) != "[18:00]" || scheduled(e)["skipped"] != false {
+	if s := scheduled(res, e); s["outcome"] != "invited" || s["start_time"] != "18:00" || fmt.Sprint(e["preferred_timeslots"]) != "[18:00]" {
 		t.Fatalf("First = %v, want invited at 18:00 with preference [18:00]", e)
 	}
 
 	e = previewEntry(t, res, "Second")
-	if scheduled(e)["skipped"] != true || scheduled(e)["start_time"] != nil {
+	if s := scheduled(res, e); s["outcome"] != "skipped" || s["start_time"] != nil {
 		t.Fatalf("Second = %v, want skipped", e)
 	}
 
 	e = previewEntry(t, res, "Third")
-	if scheduled(e)["start_time"] != "19:00" || e["preferred_timeslots"] != nil {
+	if s := scheduled(res, e); s["outcome"] != "invited" || s["start_time"] != "19:00" || e["preferred_timeslots"] != nil {
 		t.Fatalf("Third = %v, want at 19:00 without preference", e)
 	}
 }

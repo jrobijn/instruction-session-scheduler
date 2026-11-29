@@ -339,48 +339,58 @@ func (s *Server) handleSchedulePreview(w http.ResponseWriter, r *http.Request) e
 		return nil
 	}
 
-	// The queues as the plan saw them, with what it does with each student.
+	// The queues as the plan saw them, as the timetable's queues show them.
 	groups, timeslots, err := loadQueues(tx, plan.eligibility, plan.members, *session.TimetableID)
 	if err != nil {
 		return err
 	}
 
-	invited := map[int64]plannedInvitation{}
-	for _, pi := range plan.invitations {
-		invited[pi.placement.Member.ID] = pi
+	// studentSchedule is what generating the schedule would do with a student in the queue.
+	// Outcome is "invited", at StartTime (Overflow when that is with a spot left over beyond the
+	// group quotas), or "skipped": up for a spot, but none of the timeslots they allow had room.
+	type studentSchedule struct {
+		Outcome   string `json:"outcome"`
+		StartTime string `json:"start_time,omitempty"`
+		Overflow  bool   `json:"overflow"`
 	}
 
-	skipped := map[int64]bool{}
-	for _, m := range plan.skipped {
-		skipped[m.ID] = true
+	// schedulePreview is what generating a session's schedule would do with the queues it plans
+	// from: what only a session (its instructors and date) can tell, beyond the queues themselves.
+	type schedulePreview struct {
+		TotalSlots      int `json:"total_slots"`
+		StudentsInvited int `json:"students_invited"` // including the manually-added ones, which are kept
+
+		// Slots is each timetable group's quota of the spots, by group id.
+		Slots map[int64]int `json:"slots"`
+
+		// Students is what happens to each student who would be invited or was skipped, by student
+		// id. Students in the queue who aren't listed don't get a spot.
+		Students map[int64]studentSchedule `json:"students"`
 	}
 
-	slots := map[int64]int{}
+	preview := schedulePreview{
+		TotalSlots:      plan.totalSlots,
+		StudentsInvited: len(plan.invitations) + plan.manual,
+		Slots:           map[int64]int{},
+		Students:        map[int64]studentSchedule{},
+	}
 	for _, q := range plan.quotas {
-		slots[q.ID] = q.Slots
+		preview.Slots[q.ID] = q.Slots
 	}
 
-	for i := range groups {
-		g := &groups[i]
-		n := slots[g.GroupID]
-		g.Slots = &n
-		for j := range g.Queue {
-			e := &g.Queue[j]
-			e.Schedule = &EntrySchedule{Skipped: skipped[e.ID]}
-			if pi, ok := invited[e.ID]; ok {
-				e.Schedule.Invited = true
-				e.Schedule.StartTime = &pi.timeslot.StartTime
-				e.Schedule.Overflow = pi.placement.Overflow
-			}
-		}
+	for _, pi := range plan.invitations {
+		preview.Students[pi.placement.Member.ID] = studentSchedule{Outcome: "invited", StartTime: pi.timeslot.StartTime, Overflow: pi.placement.Overflow}
+	}
+
+	for _, m := range plan.skipped {
+		preview.Students[m.ID] = studentSchedule{Outcome: "skipped"}
 	}
 
 	httpx.OK(w, map[string]any{
-		"session_id":       sessionID,
-		"total_slots":      plan.totalSlots,
-		"students_invited": len(plan.invitations) + plan.manual,
-		"timeslots":        timeslots,
-		"groups":           groups,
+		"session_id": sessionID,
+		"timeslots":  timeslots,
+		"groups":     groups,
+		"schedule":   preview,
 	})
 	return nil
 }

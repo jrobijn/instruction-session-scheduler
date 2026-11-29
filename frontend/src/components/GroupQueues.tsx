@@ -15,15 +15,6 @@ export interface GroupQueueEntry extends QueueEntry {
   cooldown_until: string | null;
   /** Why the student can't be invited on the date; '' for students in the queue. */
   unavailable: Unavailable | '';
-  /** What generating a session's schedule would do with them; only in a schedule preview. */
-  schedule: {
-    invited: boolean;
-    /** The start time they would get, if invited. */
-    start_time: string | null;
-    overflow: boolean;
-    /** Up for a spot, but none of the timeslots they allow had room. */
-    skipped: boolean;
-  } | null;
 }
 
 export interface GroupQueue {
@@ -31,8 +22,6 @@ export interface GroupQueue {
   group_name: string;
   group_color: string;
   percentage: number;
-  /** The group's quota of a session's spots; only in a schedule preview. */
-  slots: number | null;
   queue: GroupQueueEntry[];
   /** Members who can't be invited on the date, in the order the queue would have had them. */
   unavailable: GroupQueueEntry[];
@@ -55,6 +44,8 @@ interface GroupQueuesProps {
   emptyHint: string;
   /** Shown after the group's name in its tab. */
   tabCount: (group: GroupQueue) => ReactNode;
+  /** The start time the student would get, marked in their timeslots; only a session has one. */
+  assignedTime?: (entry: GroupQueueEntry) => string | undefined;
   /** The last column: the reason for unavailable students, statusCell for the others. */
   statusLabel: string;
   statusCell?: (entry: GroupQueueEntry) => ReactNode;
@@ -62,7 +53,7 @@ interface GroupQueuesProps {
 }
 
 /** Each group's queue in a tab, with the students who can't come greyed out below it. */
-export function GroupQueues({ groups, timeslots, dayName = '', groupHint, emptyHint, tabCount, statusLabel, statusCell, actions }: GroupQueuesProps) {
+export function GroupQueues({ groups, timeslots, dayName = '', groupHint, emptyHint, tabCount, assignedTime, statusLabel, statusCell, actions }: GroupQueuesProps) {
   const t = useT();
   const [tabPref, setTab] = useState('');
   const tab = groups.some(g => String(g.group_id) === tabPref) ? tabPref : String(groups[0]?.group_id ?? '');
@@ -72,7 +63,7 @@ export function GroupQueues({ groups, timeslots, dayName = '', groupHint, emptyH
   // student doesn't prefer faded. Without preferences, every timeslot is allowed.
   const timeslotsCell = (e: GroupQueueEntry) => (
     <div className={styles.timeslots}>
-      {timeslots.map(ts => ts.start_time === e.schedule?.start_time ? (
+      {timeslots.map(ts => ts.start_time === assignedTime?.(e) ? (
         <Badge key={ts.id} tone="success" mono>{ts.start_time.slice(0, 5)}</Badge>
       ) : (
         <Badge key={ts.id} mono icon={false} faded={!!e.preferred_timeslots && !e.preferred_timeslots.includes(ts.start_time)}>

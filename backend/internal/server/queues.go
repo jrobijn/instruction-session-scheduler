@@ -11,7 +11,8 @@ import (
 
 // Queues per timetable group: who can be invited, in the order the scheduler takes them, and who
 // can't and why. GET /api/timetables/:id/queues shows them as they stand today; the session's
-// schedule preview (schedule.go) shows them for its date and adds what generating would do.
+// schedule preview (schedule.go) shows them for its date, next to what generating
+// would do.
 
 // QueueGroup is a timetable group's queue for a date.
 type QueueGroup struct {
@@ -19,7 +20,6 @@ type QueueGroup struct {
 	GroupName  string `json:"group_name"`
 	GroupColor string `json:"group_color"`
 	Percentage int64  `json:"percentage"`
-	Slots      *int   `json:"slots"` // the group's quota of a session's spots; only in a schedule preview
 
 	// Queue are the members who can be invited, in queue order; Unavailable the others, in the
 	// order the queue would have had them.
@@ -47,23 +47,6 @@ type QueueEntry struct {
 	// Unavailable says why an unavailable student can't be invited: an exclusion of
 	// sessionEligibility. Empty for students in the queue.
 	Unavailable string `json:"unavailable"`
-
-	// Schedule is what generating the schedule would do with the student; only in a schedule
-	// preview.
-	Schedule *EntrySchedule `json:"schedule"`
-}
-
-// EntrySchedule is what generating a session's schedule would do with a student.
-type EntrySchedule struct {
-	// Invited is set when the student would be invited, at StartTime; Overflow when that is
-	// with a spot left over beyond the group quotas.
-	Invited   bool    `json:"invited"`
-	StartTime *string `json:"start_time"`
-	Overflow  bool    `json:"overflow"`
-
-	// Skipped is set when the student was up for a spot but none of the timeslots they allow
-	// had room.
-	Skipped bool `json:"skipped"`
 }
 
 // QueueOverride says which event placed a member at the back of the queue.
