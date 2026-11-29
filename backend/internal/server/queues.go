@@ -66,9 +66,9 @@ type QueueBuddy struct {
 }
 
 // loadQueues lists the queue of each of the timetable's groups, in their configured order, as
-// elig sees who can be invited. members are all students in a group, in queue order
+// eligibility sees who can be invited. members are all students in a group, in queue order
 // (queue.LoadMembers). It also returns the timetable's timeslots.
-func loadQueues(q db.Querier, elig *sessionEligibility, members []queue.Member, timetableID int64) ([]QueueGroup, []Timeslot, error) {
+func loadQueues(q db.Querier, eligibility *sessionEligibility, members []queue.Member, timetableID int64) ([]QueueGroup, []Timeslot, error) {
 	groups, err := timetableGroups(q, timetableID)
 	if err != nil {
 		return nil, nil, err
@@ -118,7 +118,7 @@ func loadQueues(q db.Querier, elig *sessionEligibility, members []queue.Member, 
 				CooldownUntil:      m.CooldownUntil,
 				InviteNext:         m.InviteNextPendingSince != nil,
 				PreferredTimeslots: prefs.startTimes(m.ID, timeslots),
-				Unavailable:        elig.exclusion(m),
+				Unavailable:        eligibility.exclusion(m),
 			}
 			if m.QueueReason != nil {
 				e.QueueOverride = &QueueOverride{Reason: *m.QueueReason, At: m.QueueAt}
@@ -138,7 +138,7 @@ func loadQueues(q db.Querier, elig *sessionEligibility, members []queue.Member, 
 						continue
 					}
 
-					e.Buddies = append(e.Buddies, QueueBuddy{Buddy: b, Apart: elig.apart(m, b.ID, memberByID)})
+					e.Buddies = append(e.Buddies, QueueBuddy{Buddy: b, Apart: eligibility.apart(m, b.ID, memberByID)})
 				}
 			}
 
@@ -186,7 +186,7 @@ func (s *Server) queueRoutes() {
 		// The queue as it stands today, not for a session: no invitations count (no session has
 		// id 0), preferred days don't matter and a cooldown ending today is over.
 		loc := clubLocation(s.db)
-		elig, err := loadEligibility(s.db, loc, 0, s.now().In(loc).Format(time.DateOnly), true, timetableID)
+		eligibility, err := loadEligibility(s.db, loc, 0, s.now().In(loc).Format(time.DateOnly), true, timetableID)
 		if err != nil {
 			return err
 		}
@@ -196,7 +196,7 @@ func (s *Server) queueRoutes() {
 			return err
 		}
 
-		groups, timeslots, err := loadQueues(s.db, elig, members, timetableID)
+		groups, timeslots, err := loadQueues(s.db, eligibility, members, timetableID)
 		if err != nil {
 			return err
 		}

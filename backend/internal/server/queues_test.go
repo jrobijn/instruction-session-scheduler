@@ -80,7 +80,7 @@ func TestTimetableQueuesBreakTiesLikeNextSession(t *testing.T) {
 	f.exec("UPDATE student_groups SET joined_at = '2029-01-01 00:00:00'") // all tied
 
 	overview := previewQueue(t, f.queues().status(http.StatusOK).object(), "Juniors")
-	elig, err := loadEligibility(f.db, clubLocation(f.srv.db), f.sessionID, sessionDate, false, f.timetable)
+	eligibility, err := loadEligibility(f.db, clubLocation(f.srv.db), f.sessionID, sessionDate, false, f.timetable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestTimetableQueuesBreakTiesLikeNextSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eligibleMembers := elig.filterMembers(members)
+	eligibleMembers := eligibility.filterMembers(members)
 
 	var scheduler []string
 	for _, c := range eligibleMembers {

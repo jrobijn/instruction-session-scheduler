@@ -64,7 +64,7 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 		return false, err
 	}
 
-	elig, err := loadEligibility(t.q, clubLocation(t.q), sessionID, sessionDate, false, timetableID)
+	eligibility, err := loadEligibility(t.q, clubLocation(t.q), sessionID, sessionDate, false, timetableID)
 	if err != nil {
 		return false, err
 	}
@@ -74,7 +74,7 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 		return false, err
 	}
 
-	eligibleMembers := elig.filterMembers(members)
+	eligibleMembers := eligibility.filterMembers(members)
 
 	// All members, not only eligible ones: invited students pull up their buddies (takesAlong),
 	// and having an invitation makes them ineligible.
@@ -115,7 +115,7 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 		Allows:     prefs.allows,
 		Vacancy:    scheduling.Vacancy{TimeslotID: vacated.TimeslotID, GroupID: vacancyGroup},
 		Buddies:    buddies,
-		TakesAlong: elig.takesAlong(memberByID),
+		TakesAlong: eligibility.takesAlong(memberByID),
 		Invited:    invited,
 		Random:     vacated.random(),
 	})
