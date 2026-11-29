@@ -12,7 +12,6 @@ import (
 
 // sessionEligibility decides who can be invited to a session on a date; see allows.
 type sessionEligibility struct {
-	sessionID int64          // whose invitations count (0 for no session: none)
 	date      string         // the session date, in the club's timezone
 	anyDay    bool           // preferred days don't matter
 	loc       *time.Location // the club's timezone
@@ -64,7 +63,7 @@ func (e *sessionEligibility) exclusion(m queue.Member) string {
 // clubLocation): read it through q, as s.db can't be used while a transaction is open.
 // sessionID 0 means no session: nobody is invited yet.
 func loadEligibility(q db.Querier, loc *time.Location, sessionID int64, date string, anyDay bool, timetableID int64) (*sessionEligibility, error) {
-	e := &sessionEligibility{sessionID: sessionID, date: date, anyDay: anyDay, loc: loc, groups: map[int64]bool{}, invited: map[int64]bool{}}
+	e := &sessionEligibility{date: date, anyDay: anyDay, loc: loc, groups: map[int64]bool{}, invited: map[int64]bool{}}
 	if d, ok := dayOfWeek(date); ok {
 		e.dayOfWeek = strconv.Itoa(d)
 	}
