@@ -629,15 +629,22 @@ func TestToggleNoShowAndComplete(t *testing.T) {
 		t.Fatalf("toggle back = %v", got)
 	}
 
-	res := f.admin(http.MethodPost, sessionPath(f.sessionID, "complete"), nil).status(http.StatusOK).object()
-	if res["students_credited"] != 2.0 {
-		t.Fatalf("complete = %v", res)
+	attendance := func() map[string][2]any {
+		out := map[string][2]any{}
+		for _, s := range f.admin(http.MethodGet, "/api/students", nil).status(http.StatusOK).array() {
+			out[s["first_name"].(string)] = [2]any{s["attended_sessions"], s["no_show_count"]}
+		}
+		return out
 	}
 
-	a := f.row("SELECT attended_sessions, no_show_count FROM students WHERE first_name = 'A'")
-	b := f.row("SELECT attended_sessions, no_show_count FROM students WHERE first_name = 'B'")
-	if a["attended_sessions"] != int64(1) || a["no_show_count"] != int64(0) || b["attended_sessions"] != int64(0) || b["no_show_count"] != int64(1) {
-		t.Fatalf("A = %v, B = %v", a, b)
+	// Confirmed invitations count only once the session is completed.
+	if got := attendance(); got["A"] != [2]any{0.0, 0.0} || got["B"] != [2]any{0.0, 0.0} {
+		t.Fatalf("attendance before completion = %v", got)
+	}
+
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "complete"), nil).status(http.StatusOK)
+	if got := attendance(); got["A"] != [2]any{1.0, 0.0} || got["B"] != [2]any{0.0, 1.0} {
+		t.Fatalf("attendance after completion = %v", got)
 	}
 
 	f.admin(http.MethodPost, sessionPath(f.sessionID, "complete"), nil).wantError(http.StatusBadRequest, "Session already completed")

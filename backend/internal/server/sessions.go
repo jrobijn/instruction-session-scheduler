@@ -735,38 +735,12 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		type attendance struct {
-			StudentID int64 `db:"student_id"`
-			NoShow    int64 `db:"no_show"`
-		}
-
-		var confirmed []attendance
-		err = s.db.InTx(func(tx *sqlx.Tx) error {
-			confirmed, err = db.Many[attendance](tx, "SELECT student_id, no_show FROM invitations WHERE session_id = ? AND status = 'confirmed'", id)
-			if err != nil {
-				return err
-			}
-
-			for _, c := range confirmed {
-				column := "attended_sessions"
-				if c.NoShow != 0 {
-					column = "no_show_count"
-				}
-
-				if _, err := tx.Exec("UPDATE students SET "+column+" = "+column+" + 1 WHERE id = ?", c.StudentID); err != nil {
-					return err
-				}
-			}
-
-			_, err = tx.Exec("UPDATE training_sessions SET status = 'completed' WHERE id = ?", id)
-			return err
-		})
-		if err != nil {
+		if _, err := s.db.Exec("UPDATE training_sessions SET status = 'completed' WHERE id = ?", id); err != nil {
 			return err
 		}
 
 		s.hub.Broadcast(sessionChannel(id), "session_updated", map[string]any{"status": "completed"})
-		httpx.OK(w, map[string]any{"success": true, "students_credited": len(confirmed)})
+		httpx.Success(w)
 		return nil
 	})
 

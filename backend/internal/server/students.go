@@ -13,23 +13,20 @@ import (
 )
 
 type Student struct {
-	ID               int64   `db:"id" json:"id"`
-	FirstName        string  `db:"first_name" json:"first_name"`
-	LastName         string  `db:"last_name" json:"last_name"`
-	Email            string  `db:"email" json:"email"`
-	MembershipID     string  `db:"membership_id" json:"membership_id"`
-	AttendedSessions int64   `db:"attended_sessions" json:"attended_sessions"`
-	NoShowCount      int64   `db:"no_show_count" json:"no_show_count"`
-	PreferredDays    string  `db:"preferred_days" json:"preferred_days"` // weekday numbers joined by |, 0 = Sunday
-	Active           int64   `db:"active" json:"active"`
-	CooldownUntil    *string `db:"cooldown_until" json:"cooldown_until"`
+	ID            int64   `db:"id" json:"id"`
+	FirstName     string  `db:"first_name" json:"first_name"`
+	LastName      string  `db:"last_name" json:"last_name"`
+	Email         string  `db:"email" json:"email"`
+	MembershipID  string  `db:"membership_id" json:"membership_id"`
+	PreferredDays string  `db:"preferred_days" json:"preferred_days"` // weekday numbers joined by |, 0 = Sunday
+	Active        int64   `db:"active" json:"active"`
+	CooldownUntil *string `db:"cooldown_until" json:"cooldown_until"`
 }
 
 // getStudent loads the (non-deleted) student with the given id, reporting whether there is one.
 func (s *Server) getStudent(id int64) (Student, bool, error) {
 	return db.One[Student](s.db, `
-		SELECT id, first_name, last_name, email, membership_id, attended_sessions, no_show_count,
-			preferred_days, active, cooldown_until
+		SELECT id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until
 		FROM students
 		WHERE id = ? AND deleted_at IS NULL`, id)
 }
@@ -38,11 +35,14 @@ func (s *Server) getStudent(id int64) (Student, bool, error) {
 // the students.preferred_days column default.
 const everyDay = "0|1|2|3|4|5|6"
 
-// StudentListItem is a student in the students list, with their group and buddy group.
+// StudentListItem is a student in the students list, with their group, buddy group and
+// attendance. Attendance is counted from confirmed invitations to completed sessions.
 type StudentListItem struct {
 	Student
-	Group      *StudentGroup `json:"group"`
-	BuddyGroup *GroupRef     `json:"buddy_group"`
+	Group            *StudentGroup `json:"group"`
+	BuddyGroup       *GroupRef     `json:"buddy_group"`
+	AttendedSessions int64         `json:"attended_sessions"`
+	NoShowCount      int64         `json:"no_show_count"`
 }
 
 type StudentGroup struct {
@@ -62,8 +62,7 @@ type StudentRef struct {
 func (s *Server) studentRoutes() {
 	s.adminRoute("GET /api/students", func(w http.ResponseWriter, r *http.Request) error {
 		students, err := db.Many[Student](s.db, `
-			SELECT id, first_name, last_name, email, membership_id, attended_sessions, no_show_count,
-				preferred_days, active, cooldown_until
+			SELECT id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until
 			FROM students
 			WHERE deleted_at IS NULL
 			ORDER BY last_name ASC, first_name ASC`)
@@ -99,6 +98,27 @@ func (s *Server) studentRoutes() {
 			return err
 		}
 
+		type attendance struct {
+			StudentID int64 `db:"student_id"`
+			Attended  int64 `db:"attended"`
+			NoShows   int64 `db:"no_shows"`
+		}
+
+		attendances, err := db.Many[attendance](s.db, `
+			SELECT inv.student_id, SUM(inv.no_show = 0) AS attended, SUM(inv.no_show != 0) AS no_shows
+			FROM invitations inv
+			JOIN training_sessions ts ON ts.id = inv.session_id
+			WHERE inv.status = 'confirmed' AND ts.status = 'completed'
+			GROUP BY inv.student_id`)
+		if err != nil {
+			return err
+		}
+
+		attendanceByStudent := make(map[int64]attendance, len(attendances))
+		for _, a := range attendances {
+			attendanceByStudent[a.StudentID] = a
+		}
+
 		firstNameByID := make(map[int64]string, len(students))
 		for _, st := range students {
 			firstNameByID[st.ID] = st.FirstName
@@ -127,6 +147,10 @@ func (s *Server) studentRoutes() {
 			if bg, ok := buddyByStudent[st.ID]; ok {
 				out[i].BuddyGroup = &bg
 			}
+
+			a := attendanceByStudent[st.ID]
+			out[i].AttendedSessions = a.Attended
+			out[i].NoShowCount = a.NoShows
 		}
 
 		httpx.OK(w, out)
@@ -267,8 +291,7 @@ func (s *Server) studentRoutes() {
 		row, err := db.Get[Student](s.db, `
 			INSERT INTO students (first_name, last_name, email, membership_id, preferred_days)
 			VALUES (?, ?, ?, ?, ?)
-			RETURNING id, first_name, last_name, email, membership_id, attended_sessions, no_show_count,
-				preferred_days, active, cooldown_until`,
+			RETURNING id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until`,
 			in.FirstName, in.LastName, in.Email, in.MembershipID, in.PreferredDays)
 		if isUniqueErr(err, "students.email") {
 			httpx.Error(w, http.StatusConflict, "A student with this email already exists")
@@ -293,13 +316,12 @@ func (s *Server) studentRoutes() {
 
 	s.adminRoute("PUT /api/students/{id}", func(w http.ResponseWriter, r *http.Request) error {
 		type request struct {
-			FirstName        *string `json:"first_name"`
-			LastName         *string `json:"last_name"`
-			Email            *string `json:"email"`
-			MembershipID     *string `json:"membership_id"`
-			AttendedSessions *int64  `json:"attended_sessions"`
-			Active           *int64  `json:"active"`
-			PreferredDays    *string `json:"preferred_days"`
+			FirstName     *string `json:"first_name"`
+			LastName      *string `json:"last_name"`
+			Email         *string `json:"email"`
+			MembershipID  *string `json:"membership_id"`
+			Active        *int64  `json:"active"`
+			PreferredDays *string `json:"preferred_days"`
 		}
 
 		in, err := decode[request](r)
@@ -332,14 +354,12 @@ func (s *Server) studentRoutes() {
 					last_name = COALESCE(?, last_name),
 					email = COALESCE(?, email),
 					membership_id = COALESCE(?, membership_id),
-					attended_sessions = COALESCE(?, attended_sessions),
 					active = COALESCE(?, active),
 					preferred_days = COALESCE(?, preferred_days)
 				WHERE id = ?
-				RETURNING id, first_name, last_name, email, membership_id, attended_sessions, no_show_count,
-					preferred_days, active, cooldown_until`,
+				RETURNING id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until`,
 				in.FirstName, in.LastName, in.Email, in.MembershipID,
-				in.AttendedSessions, in.Active, in.PreferredDays, id); err != nil {
+				in.Active, in.PreferredDays, id); err != nil {
 				return err
 			}
 
@@ -656,8 +676,7 @@ func (s *Server) studentRoutes() {
 		cooldownUntil := time.UnixMilli(int64(ms)).UTC().Format(time.DateTime)
 		row, found, err := db.One[Student](s.db, `
 			UPDATE students SET cooldown_until = ? WHERE id = ? AND deleted_at IS NULL
-			RETURNING id, first_name, last_name, email, membership_id, attended_sessions, no_show_count,
-				preferred_days, active, cooldown_until`, cooldownUntil, id)
+			RETURNING id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until`, cooldownUntil, id)
 		if err != nil {
 			return err
 		}
@@ -682,8 +701,7 @@ func (s *Server) studentRoutes() {
 			UPDATE students
 			SET cooldown_until = CASE WHEN cooldown_until > datetime('now') THEN datetime('now') ELSE cooldown_until END
 			WHERE id = ? AND deleted_at IS NULL
-			RETURNING id, first_name, last_name, email, membership_id, attended_sessions, no_show_count,
-				preferred_days, active, cooldown_until`, id)
+			RETURNING id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until`, id)
 		if err != nil {
 			return err
 		}
