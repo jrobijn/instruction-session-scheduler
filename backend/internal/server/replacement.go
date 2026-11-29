@@ -63,7 +63,12 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 		return false, err
 	}
 
-	eligible, err := eligibleQueue(t.q, clubLocation(t.q), sessionID, sessionDate, timetableID)
+	elig, err := loadEligibility(t.q, clubLocation(t.q), sessionID, sessionDate, false, timetableID)
+	if err != nil {
+		return false, err
+	}
+
+	eligible, err := elig.eligibleMembers(t.q)
 	if err != nil {
 		return false, err
 	}

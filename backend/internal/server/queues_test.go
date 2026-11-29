@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-func (f *scheduleFixture) queues(day string) *response {
+func (f *scheduleFixture) queues() *response {
 	f.t.Helper()
-	return f.admin(http.MethodGet, fmt.Sprintf("/api/timetables/%d/queues?day=%s", f.timetable, day), nil)
+	return f.admin(http.MethodGet, fmt.Sprintf("/api/timetables/%d/queues", f.timetable), nil)
 }
 
 func TestTimetableQueues(t *testing.T) {
@@ -23,16 +23,20 @@ func TestTimetableQueues(t *testing.T) {
 	f.exec("UPDATE students SET invite_next_at = '2029-12-01 00:00:00' WHERE id = ?", last)
 	f.preferTimeslots(first, f.timetable, f.timeslots[1])
 
+	// Preferred days don't matter outside a session.
 	otherDay := f.student("OtherDay", g)
 	f.exec("UPDATE students SET preferred_days = '0|2' WHERE id = ?", otherDay)
 
-	// Cooldowns are judged against today (the 3rd), not a session date.
-	cooling := f.student("Cooling", g)
-	f.exec("UPDATE students SET cooldown_until = '2030-01-05 09:00:00' WHERE id = ?", cooling)
+	// Cooldowns are judged by the server's date (the 3rd), as for a session that day: one that
+	// ends this evening is over, one that ends tomorrow still runs.
+	cooling := f.student("CoolingTomorrow", g)
+	f.exec("UPDATE students SET cooldown_until = '2030-01-04 09:00:00' WHERE id = ?", cooling)
+	cooled := f.student("CooledTonight", g)
+	f.exec("UPDATE students SET cooldown_until = '2030-01-03 18:00:00' WHERE id = ?", cooled)
 
-	res := f.queues("1").status(http.StatusOK).object()
-	if got := previewQueue(t, res, "Juniors"); !slices.Equal(got, []string{"Last", "First", "Second"}) {
-		t.Fatalf("Monday queue = %v, want [Last First Second]", got)
+	res := f.queues().status(http.StatusOK).object()
+	if got, want := previewQueue(t, res, "Juniors"), []string{"Last", "First", "Second", "OtherDay", "CooledTonight"}; !slices.Equal(got, want) {
+		t.Fatalf("queue = %v, want %v", got, want)
 	}
 
 	group := res["groups"].([]any)[0].(map[string]any)
@@ -46,7 +50,7 @@ func TestTimetableQueues(t *testing.T) {
 		reasons[e["first_name"].(string)] = e["unavailable"]
 	}
 
-	if want := (map[string]any{"OtherDay": "otherDay", "Cooling": "cooldown"}); fmt.Sprint(reasons) != fmt.Sprint(want) {
+	if want := (map[string]any{"CoolingTomorrow": "cooldown"}); fmt.Sprint(reasons) != fmt.Sprint(want) {
 		t.Fatalf("unavailable = %v, want %v", reasons, want)
 	}
 
@@ -55,16 +59,11 @@ func TestTimetableQueues(t *testing.T) {
 		t.Fatalf("First = %v, want no schedule and preference [19:00]", e)
 	}
 
-	// Without a day, preferred days don't matter.
-	if got := previewQueue(t, f.queues("").status(http.StatusOK).object(), "Juniors"); !slices.Equal(got, []string{"Last", "First", "Second", "OtherDay"}) {
-		t.Fatalf("all-days queue = %v, want [Last First Second OtherDay]", got)
-	}
-
 	// Being on a session's schedule doesn't take anyone out of the queue (their turn moves them
 	// back in it, though).
 	f.generate().status(http.StatusOK)
-	if got := previewQueue(t, f.queues("1").status(http.StatusOK).object(), "Juniors"); len(got) != 3 {
-		t.Fatalf("queue after scheduling = %v, want the same 3", got)
+	if got := previewQueue(t, f.queues().status(http.StatusOK).object(), "Juniors"); len(got) != 5 {
+		t.Fatalf("queue after scheduling = %v, want the same 5", got)
 	}
 }
 
@@ -78,8 +77,13 @@ func TestTimetableQueuesBreakTiesLikeNextSession(t *testing.T) {
 
 	f.exec("UPDATE student_groups SET joined_at = '2029-01-01 00:00:00'") // all tied
 
-	overview := previewQueue(t, f.queues("").status(http.StatusOK).object(), "Juniors")
-	eligible, err := eligibleQueue(f.db, clubLocation(f.srv.db), f.sessionID, sessionDate, f.timetable)
+	overview := previewQueue(t, f.queues().status(http.StatusOK).object(), "Juniors")
+	elig, err := loadEligibility(f.db, clubLocation(f.srv.db), f.sessionID, sessionDate, false, f.timetable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eligible, err := elig.eligibleMembers(f.db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +107,7 @@ func TestTimetableQueuesOverride(t *testing.T) {
 	prev := f.session("2029-06-01", f.timetable)
 	f.invitation(prev, turned, f.timeslots[0], f.assign(prev, f.instructor("Prev")), g, "confirmed")
 
-	res := f.queues("").status(http.StatusOK).object()
+	res := f.queues().status(http.StatusOK).object()
 	if o, _ := previewEntry(t, res, "Joined")["queue_override"].(map[string]any); o == nil || o["reason"] != "joined" {
 		t.Errorf("Joined queue_override = %v, want joined", o)
 	}
@@ -119,7 +123,4 @@ func TestTimetableQueuesValidation(t *testing.T) {
 		wantError(http.StatusUnauthorized, "Authentication required")
 	f.admin(http.MethodGet, "/api/timetables/999/queues", nil).
 		wantError(http.StatusNotFound, "Timetable not found")
-	for _, day := range []string{"7", "-1", "monday"} {
-		f.queues(day).wantError(http.StatusBadRequest, "day must be a weekday number from 0 (Sunday) to 6")
-	}
 }

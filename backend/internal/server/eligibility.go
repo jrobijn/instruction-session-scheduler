@@ -10,19 +10,20 @@ import (
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/queue"
 )
 
-// sessionEligibility decides who can be invited to a session; see allows.
+// sessionEligibility decides who can be invited to a session on a date; see allows.
 type sessionEligibility struct {
+	sessionID int64          // breaks ties in the queue (0 for no session: no invitations)
 	date      string         // the session date, in the club's timezone
+	anyDay    bool           // preferred days don't matter
 	loc       *time.Location // the club's timezone
-	dayOfWeek string         // "" if the date is invalid: then nobody is eligible
-	anyDay    bool           // ignore preferred days (a queue for no weekday in particular)
+	dayOfWeek string         // the date's weekday; "" if the date is invalid: then nobody is eligible
 	groups    map[int64]bool // the timetable's groups that have an active discipline
 	invited   map[int64]bool // students with an invitation to this session, in any status
 }
 
 // allows reports whether m can be invited: they are active, in one of the timetable's groups
-// that has an active discipline, have no invitation to this session yet, prefer the session's
-// weekday, and have no cooldown running past the session date.
+// that has an active discipline, have no invitation to this session yet, prefer the date's
+// weekday (unless anyDay) and have no cooldown running past the date.
 func (e *sessionEligibility) allows(m queue.Member) bool {
 	return e.exclusion(m) == ""
 }
@@ -37,16 +38,20 @@ func (e *sessionEligibility) exclusion(m queue.Member) string {
 		return "group"
 	case e.invited[m.ID]:
 		return "invited"
-	case !e.anyDay && (e.dayOfWeek == "" || !slices.Contains(strings.Split(m.PreferredDays, "|"), e.dayOfWeek)):
+	case e.dayOfWeek == "" || !e.anyDay && !slices.Contains(strings.Split(m.PreferredDays, "|"), e.dayOfWeek):
 		return "otherDay"
 	}
 
 	// cooldown_until is always stored as "YYYY-MM-DD HH:MM:SS" (UTC). A cooldown ending
-	// during the session day, in the club's timezone, is over by then; an unreadable value
-	// keeps it running.
+	// during the date, in the club's timezone, is over by then. An unreadable value keeps it
+	// running.
 	if m.CooldownUntil != nil {
 		end, err := time.Parse(time.DateTime, *m.CooldownUntil)
-		if err != nil || end.In(e.loc).Format(time.DateOnly) > e.date {
+		if err != nil {
+			return "cooldown"
+		}
+
+		if end.In(e.loc).Format(time.DateOnly) > e.date {
 			return "cooldown"
 		}
 	}
@@ -54,8 +59,12 @@ func (e *sessionEligibility) exclusion(m queue.Member) string {
 	return ""
 }
 
-func loadEligibility(q db.Querier, loc *time.Location, sessionID int64, date string, timetableID int64) (*sessionEligibility, error) {
-	e := &sessionEligibility{date: date, loc: loc, groups: map[int64]bool{}, invited: map[int64]bool{}}
+// loadEligibility loads who can be invited to the session with sessionID on date, from the
+// timetable's groups. With anyDay, preferred days don't matter. loc is the club's timezone (see
+// clubLocation): read it through q, as s.db can't be used while a transaction is open.
+// sessionID 0 means no session: nobody is invited yet, and ties are broken in a fixed order.
+func loadEligibility(q db.Querier, loc *time.Location, sessionID int64, date string, anyDay bool, timetableID int64) (*sessionEligibility, error) {
+	e := &sessionEligibility{sessionID: sessionID, date: date, anyDay: anyDay, loc: loc, groups: map[int64]bool{}, invited: map[int64]bool{}}
 	if d, ok := dayOfWeek(date); ok {
 		e.dayOfWeek = strconv.Itoa(d)
 	}
@@ -89,23 +98,16 @@ func loadEligibility(q db.Querier, loc *time.Location, sessionID int64, date str
 	return e, nil
 }
 
-// eligibleQueue loads the students who can be invited to a session (see
-// sessionEligibility.allows), in queue order with ties broken by the session id. loc is the
-// club's timezone (see clubLocation): read it through q, as s.db can't be used while a
-// transaction is open.
-func eligibleQueue(q db.Querier, loc *time.Location, sessionID int64, date string, timetableID int64) ([]queue.Member, error) {
-	e, err := loadEligibility(q, loc, sessionID, date, timetableID)
-	if err != nil {
-		return nil, err
-	}
-
+// eligibleMembers loads the students who can be invited to the session (see allows), in queue
+// order with ties broken by the session id.
+func (e *sessionEligibility) eligibleMembers(q db.Querier) ([]queue.Member, error) {
 	members, err := queue.LoadMembers(q)
 	if err != nil {
 		return nil, err
 	}
 
 	eligible := slices.DeleteFunc(members, func(m queue.Member) bool { return !e.allows(m) })
-	queue.Sort(eligible, sessionID)
+	queue.Sort(eligible, e.sessionID)
 	return eligible, nil
 }
 

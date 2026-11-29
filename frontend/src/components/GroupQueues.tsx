@@ -47,8 +47,9 @@ interface GroupQueuesProps {
   groups: GroupQueue[];
   /** The timetable's timeslots, earliest first. */
   timeslots: QueueTimeslot[];
-  /** The weekday the queues are for, as a word, for students who can't come that day. */
-  dayName: string;
+  /** The weekday the queues are for, as a word, for students who can't come that day; only
+   * queues for a date have those. */
+  dayName?: string;
   /** Shown above a group's table: emptyHint when nobody can be invited, groupHint otherwise. */
   groupHint: (group: GroupQueue) => ReactNode;
   emptyHint: string;
@@ -61,7 +62,7 @@ interface GroupQueuesProps {
 }
 
 /** Each group's queue in a tab, with the students who can't come greyed out below it. */
-export function GroupQueues({ groups, timeslots, dayName, groupHint, emptyHint, tabCount, statusLabel, statusCell, actions }: GroupQueuesProps) {
+export function GroupQueues({ groups, timeslots, dayName = '', groupHint, emptyHint, tabCount, statusLabel, statusCell, actions }: GroupQueuesProps) {
   const t = useT();
   const [tabPref, setTab] = useState('');
   const tab = groups.some(g => String(g.group_id) === tabPref) ? tabPref : String(groups[0]?.group_id ?? '');

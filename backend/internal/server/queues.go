@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/db"
@@ -10,10 +9,9 @@ import (
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/queue"
 )
 
-// Queues per timetable group: who can be invited on a date, in the order the scheduler takes
-// them, and who can't and why. GET /api/timetables/:id/queues shows them as they stand today,
-// for a weekday or any; the session's schedule preview (schedule.go) adds what generating would
-// do.
+// Queues per timetable group: who can be invited, in the order the scheduler takes them, and who
+// can't and why. GET /api/timetables/:id/queues shows them as they stand today; the session's
+// schedule preview (schedule.go) shows them for its date and adds what generating would do.
 
 // QueueGroup is a timetable group's queue for a date.
 type QueueGroup struct {
@@ -196,19 +194,12 @@ func (s *Server) queueSeed(q db.Querier) (int64, error) {
 }
 
 func (s *Server) queueRoutes() {
-	// The queues of a timetable's groups as they stand today, for one weekday (?day=0..6, Sunday
-	// 0) or, without day, for any.
+	// The queues of a timetable's groups as they stand today, for no session or weekday in
+	// particular.
 	s.adminRoute("GET /api/timetables/{id}/queues", func(w http.ResponseWriter, r *http.Request) error {
 		timetableID, ok := pathID(r, "id")
 		if !ok {
 			httpx.Error(w, http.StatusNotFound, "Timetable not found")
-			return nil
-		}
-
-		dayParam := r.URL.Query().Get("day")
-		day, err := strconv.Atoi(dayParam)
-		if dayParam != "" && (err != nil || day < 0 || day > 6) {
-			httpx.Error(w, http.StatusBadRequest, "day must be a weekday number from 0 (Sunday) to 6")
 			return nil
 		}
 
@@ -227,15 +218,12 @@ func (s *Server) queueRoutes() {
 		}
 
 		// The queue as it stands today, not for a session: no invitations count (no session has
-		// id 0), and cooldowns are judged against today.
+		// id 0), preferred days don't matter and a cooldown ending today is over.
 		loc := clubLocation(s.db)
-		elig, err := loadEligibility(s.db, loc, 0, s.now().In(loc).Format(time.DateOnly), timetableID)
+		elig, err := loadEligibility(s.db, loc, 0, s.now().In(loc).Format(time.DateOnly), true, timetableID)
 		if err != nil {
 			return err
 		}
-
-		elig.anyDay = dayParam == ""
-		elig.dayOfWeek = strconv.Itoa(day)
 
 		groups, timeslots, err := loadQueues(s.db, elig, timetableID, seed)
 		if err != nil {

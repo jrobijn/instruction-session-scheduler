@@ -36,10 +36,11 @@ type schedulePlan struct {
 	manual      int // manually-added invitations, which are kept
 	invitations []plannedInvitation
 
-	// quotas are the timetable's groups with their slots; skipped the students up for a spot
-	// who could not be placed (see scheduling.Result).
-	quotas  []scheduling.Group
-	skipped []queue.Member
+	// eligibility decided who could be invited; quotas are the timetable's groups with their
+	// slots; skipped the students up for a spot who could not be placed (see scheduling.Result).
+	eligibility *sessionEligibility
+	quotas      []scheduling.Group
+	skipped     []queue.Member
 }
 
 // plannedInvitation is a student placed in a free instructor spot of a timeslot.
@@ -168,8 +169,12 @@ func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem stri
 		return plan, "", err
 	}
 
-	days := clubDays(tx)
-	eligible, err := eligibleQueue(tx, clubLocation(tx), session.ID, session.Date, timetableID)
+	plan.eligibility, err = loadEligibility(tx, clubLocation(tx), session.ID, session.Date, false, timetableID)
+	if err != nil {
+		return plan, "", err
+	}
+
+	eligible, err := plan.eligibility.eligibleMembers(tx)
 	if err != nil {
 		return plan, "", err
 	}
@@ -190,6 +195,7 @@ func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem stri
 	plan.skipped = result.Skipped
 
 	// Each placed student gets the first free instructor spot of their timeslot.
+	days := clubDays(tx)
 	for _, p := range result.Placements {
 		st := p.Member
 		slotID := freeSlots[p.Timeslot][0]
@@ -330,14 +336,8 @@ func (s *Server) handleSchedulePreview(w http.ResponseWriter, r *http.Request) e
 		return nil
 	}
 
-	// The queues as the plan saw them (same eligibility and tie breaking as eligibleQueue),
-	// with what the plan does with each student.
-	elig, err := loadEligibility(tx, clubLocation(tx), sessionID, session.Date, *session.TimetableID)
-	if err != nil {
-		return err
-	}
-
-	groups, timeslots, err := loadQueues(tx, elig, *session.TimetableID, sessionID)
+	// The queues as the plan saw them, with what it does with each student.
+	groups, timeslots, err := loadQueues(tx, plan.eligibility, *session.TimetableID, sessionID)
 	if err != nil {
 		return err
 	}

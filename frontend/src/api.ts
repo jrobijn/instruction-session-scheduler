@@ -71,7 +71,7 @@ export const api = {
   // Timetables
   getTimetables: () => request('/timetables'),
   getTimetable: (id: number) => request(`/timetables/${id}`),
-  getTimetableQueues: (id: number, day: number | null) => request(`/timetables/${id}/queues${day == null ? '' : `?day=${day}`}`),
+  getTimetableQueues: (id: number) => request(`/timetables/${id}/queues`),
   createTimetable: (data: { name: string }) => request('/timetables', { method: 'POST', body: JSON.stringify(data) }),
   updateTimetable: (id: number, data: Record<string, unknown>) => request(`/timetables/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   saveTimetable: (id: number) => request(`/timetables/${id}/save`, { method: 'POST' }),
