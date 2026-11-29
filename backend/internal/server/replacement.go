@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/db"
+	"github.com/jrobijn/instruction-session-scheduler/backend/internal/queue"
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/scheduling"
 )
 
@@ -68,10 +69,12 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 		return false, err
 	}
 
-	eligible, err := elig.eligibleMembers(t.q)
+	members, err := queue.LoadMembers(t.q, sessionID)
 	if err != nil {
 		return false, err
 	}
+
+	eligibleMembers := elig.filterMembers(members)
 
 	prefs, err := loadTimeslotPrefs(t.q, timetableID)
 	if err != nil {
@@ -100,7 +103,7 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 	}
 
 	pick, found := scheduling.PickReplacement(scheduling.ReplacementInput{
-		Queue:   eligible,
+		Queue:   eligibleMembers,
 		Groups:  schedulingGroups(timetableGroups),
 		Allows:  prefs.allows,
 		Vacancy: scheduling.Vacancy{TimeslotID: vacated.TimeslotID, GroupID: vacancyGroup},

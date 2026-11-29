@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jrobijn/instruction-session-scheduler/backend/internal/queue"
 )
 
 func (f *scheduleFixture) queues() *response {
@@ -83,13 +85,15 @@ func TestTimetableQueuesBreakTiesLikeNextSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eligible, err := elig.eligibleMembers(f.db)
+	members, err := queue.LoadMembers(f.db, f.sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	eligibleMembers := elig.filterMembers(members)
+
 	var scheduler []string
-	for _, c := range eligible {
+	for _, c := range eligibleMembers {
 		scheduler = append(scheduler, c.FirstName)
 	}
 	if !slices.Equal(overview, scheduler) {

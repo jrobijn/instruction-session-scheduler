@@ -83,9 +83,9 @@ type QueueBuddy struct {
 }
 
 // loadQueues lists the queue of each of the timetable's groups, in their configured order, as
-// elig sees who can be invited. Ties are broken with seed, as queue.Sort does for the
-// scheduler (the session id). It also returns the timetable's timeslots.
-func loadQueues(q db.Querier, elig *sessionEligibility, timetableID, seed int64) ([]QueueGroup, []Timeslot, error) {
+// elig sees who can be invited. members are all students in a group, in queue order
+// (queue.LoadMembers). It also returns the timetable's timeslots.
+func loadQueues(q db.Querier, elig *sessionEligibility, members []queue.Member, timetableID int64) ([]QueueGroup, []Timeslot, error) {
 	groups, err := timetableGroups(q, timetableID)
 	if err != nil {
 		return nil, nil, err
@@ -101,18 +101,13 @@ func loadQueues(q db.Querier, elig *sessionEligibility, timetableID, seed int64)
 		return nil, nil, err
 	}
 
-	everyone, err := queue.LoadMembers(q)
-	if err != nil {
-		return nil, nil, err
-	}
-
 	buddyGroups, err := loadBuddyGroups(q)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	memberByID := map[int64]queue.Member{}
-	for _, m := range everyone {
+	for _, m := range members {
 		memberByID[m.ID] = m
 	}
 
@@ -123,15 +118,13 @@ func loadQueues(q db.Querier, elig *sessionEligibility, timetableID, seed int64)
 		}
 	}
 
-	queue.Sort(everyone, seed)
-
 	out := make([]QueueGroup, len(groups))
 	for i, g := range groups {
 		out[i] = QueueGroup{
 			GroupID: g.GroupID, GroupName: g.GroupName, GroupColor: g.GroupColor, Percentage: g.Percentage,
 			Queue: []QueueEntry{}, Unavailable: []QueueEntry{},
 		}
-		for _, m := range everyone {
+		for _, m := range members {
 			if m.GroupID != g.GroupID {
 				continue
 			}
@@ -225,7 +218,12 @@ func (s *Server) queueRoutes() {
 			return err
 		}
 
-		groups, timeslots, err := loadQueues(s.db, elig, timetableID, seed)
+		members, err := queue.LoadMembers(s.db, seed)
+		if err != nil {
+			return err
+		}
+
+		groups, timeslots, err := loadQueues(s.db, elig, members, timetableID)
 		if err != nil {
 			return err
 		}

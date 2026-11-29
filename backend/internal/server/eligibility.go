@@ -12,7 +12,7 @@ import (
 
 // sessionEligibility decides who can be invited to a session on a date; see allows.
 type sessionEligibility struct {
-	sessionID int64          // breaks ties in the queue (0 for no session: no invitations)
+	sessionID int64          // whose invitations count (0 for no session: none)
 	date      string         // the session date, in the club's timezone
 	anyDay    bool           // preferred days don't matter
 	loc       *time.Location // the club's timezone
@@ -62,7 +62,7 @@ func (e *sessionEligibility) exclusion(m queue.Member) string {
 // loadEligibility loads who can be invited to the session with sessionID on date, from the
 // timetable's groups. With anyDay, preferred days don't matter. loc is the club's timezone (see
 // clubLocation): read it through q, as s.db can't be used while a transaction is open.
-// sessionID 0 means no session: nobody is invited yet, and ties are broken in a fixed order.
+// sessionID 0 means no session: nobody is invited yet.
 func loadEligibility(q db.Querier, loc *time.Location, sessionID int64, date string, anyDay bool, timetableID int64) (*sessionEligibility, error) {
 	e := &sessionEligibility{sessionID: sessionID, date: date, anyDay: anyDay, loc: loc, groups: map[int64]bool{}, invited: map[int64]bool{}}
 	if d, ok := dayOfWeek(date); ok {
@@ -98,17 +98,13 @@ func loadEligibility(q db.Querier, loc *time.Location, sessionID int64, date str
 	return e, nil
 }
 
-// eligibleMembers loads the students who can be invited to the session (see allows), in queue
-// order with ties broken by the session id.
-func (e *sessionEligibility) eligibleMembers(q db.Querier) ([]queue.Member, error) {
-	members, err := queue.LoadMembers(q)
-	if err != nil {
-		return nil, err
-	}
-
-	eligible := slices.DeleteFunc(members, func(m queue.Member) bool { return !e.allows(m) })
-	queue.Sort(eligible, e.sessionID)
-	return eligible, nil
+// filterMembers returns the members who can be invited to the session (see allows), in
+// their order: pass them in queue order (queue.LoadMembers) to get the session's queue.
+func (e *sessionEligibility) filterMembers(members []queue.Member) []queue.Member {
+	// DeleteFunc works in place: filter a copy, so the caller's list stays whole (the schedule
+	// preview shows plan.members after planning from it).
+	eligible := slices.Clone(members)
+	return slices.DeleteFunc(eligible, func(m queue.Member) bool { return !e.allows(m) })
 }
 
 // timeslotPrefs holds, per student, the timeslots of one timetable they prefer. A student

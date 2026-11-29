@@ -19,7 +19,7 @@
 --                              override is used up.
 --   queue_position             The queue order, 1 first. Pending "invite next" overrides come
 --                              first (oldest first), then everyone by queue_at (empty first).
---                              Students with the same position are tied; queue.Sort breaks
+--                              Students with the same position are tied; LoadMembers breaks
 --                              those ties. Positions span all groups, so within one group they
 --                              are ordered but not consecutive.
 --

@@ -3,7 +3,7 @@
 // LoadMembers loads every student in the queue with what all queue users need: who they are,
 // what eligibility looks at, their group and their standing (queue state and position). The
 // standing is computed in SQL (queue.sql); only breaking ties between equal positions is done
-// in Go (Sort), with a seeded hash SQLite can't compute.
+// in Go (sortMembers), with a seeded hash SQLite can't compute.
 //
 // Who gets which spot, given the queue, is decided by package scheduling.
 package queue
@@ -42,16 +42,23 @@ type Member struct {
 	QueuePosition          int64   `db:"queue_position" json:"-"`
 }
 
-// LoadMembers returns every student in the queue (non-deleted and in a group), in no
-// particular order. It is the only way to load queue data, so every caller gets every column.
-// A column of queue.sql without a field in Member fails the scan.
-func LoadMembers(q db.Querier) ([]Member, error) {
-	return db.Many[Member](q, membersQuery)
+// LoadMembers returns every student in the queue (non-deleted and in a group), in queue order
+// with ties broken by seed (see sortMembers). It is the only way to load queue data, so every
+// caller gets every column. A column of queue.sql without a field in Member fails the scan.
+func LoadMembers(q db.Querier, seed int64) ([]Member, error) {
+	members, err := db.Many[Member](q, membersQuery)
+	if err != nil {
+		return nil, err
+	}
+
+	sortMembers(members, seed)
+	return members, nil
 }
 
-// Sort puts members in queue order (by queue_position). Ties are shuffled by seed: the order
-// is stable per (seed, student) but different for each seed.
-func Sort(members []Member, seed int64) {
+// sortMembers puts members in queue order (by queue_position). Ties are shuffled by seed: the
+// order is stable per (seed, student) but different for each seed. The scheduler seeds with the
+// session id, so regenerating a session keeps its order.
+func sortMembers(members []Member, seed int64) {
 	hashes := make(map[int64]uint32, len(members))
 	for _, m := range members {
 		hashes[m.ID] = tieHash(seed, m.ID)

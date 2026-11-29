@@ -109,7 +109,7 @@ func TestQueuePosition(t *testing.T) {
 	usedInviteNext := q.member("UsedInviteNext", back, nil, "2026-01-01 00:00:00")
 	q.invitation(usedInviteNext, "2026-03-05", "scheduled", "2026-03-01 10:00:00") // after the override: used up
 
-	members, err := LoadMembers(q.db)
+	members, err := LoadMembers(q.db, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestMemberMatchesQuery(t *testing.T) {
 	}
 }
 
-// --- Sort ---------------------------------------------------------------------------------
+// --- sortMembers -------------------------------------------------------------------------
 
 // member is a Member with only an id and a queue position.
 func member(id, position int64) Member {
@@ -180,7 +180,7 @@ func member(id, position int64) Member {
 }
 
 // The expected orders pin the hash-based shuffle: a change to it reorders existing queues.
-func TestSort(t *testing.T) {
+func TestSortMembers(t *testing.T) {
 	rows := []Member{
 		member(1, 2), member(2, 2), member(3, 2),
 		member(4, 3), member(5, 1), member(6, 1),
@@ -193,7 +193,7 @@ func TestSort(t *testing.T) {
 	}
 	for seed, expected := range want {
 		sorted := slices.Clone(rows)
-		Sort(sorted, seed)
+		sortMembers(sorted, seed)
 		var got []int64
 		for _, r := range sorted {
 			got = append(got, r.ID)

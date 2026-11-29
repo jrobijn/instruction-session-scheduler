@@ -36,8 +36,10 @@ type schedulePlan struct {
 	manual      int // manually-added invitations, which are kept
 	invitations []plannedInvitation
 
-	// eligibility decided who could be invited; quotas are the timetable's groups with their
-	// slots; skipped the students up for a spot who could not be placed (see scheduling.Result).
+	// members are all students in a group, in the session's queue order; eligibility decided
+	// which of them could be invited; quotas are the timetable's groups with their slots;
+	// skipped the students up for a spot who could not be placed (see scheduling.Result).
+	members     []queue.Member
 	eligibility *sessionEligibility
 	quotas      []scheduling.Group
 	skipped     []queue.Member
@@ -174,17 +176,18 @@ func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem stri
 		return plan, "", err
 	}
 
-	eligible, err := plan.eligibility.eligibleMembers(tx)
+	plan.members, err = queue.LoadMembers(tx, session.ID)
 	if err != nil {
 		return plan, "", err
 	}
 
-	if len(eligible) == 0 && len(manual) == 0 {
+	eligibleMembers := plan.eligibility.filterMembers(plan.members)
+	if len(eligibleMembers) == 0 && len(manual) == 0 {
 		return plan, "No eligible students found. Ensure students have group memberships with access to disciplines.", nil
 	}
 
 	result := scheduling.Generate(scheduling.Input{
-		Queue:     eligible,
+		Queue:     eligibleMembers,
 		Groups:    groups,
 		Timeslots: timeslotCapacity,
 		Allows:    prefs.allows,
@@ -337,7 +340,7 @@ func (s *Server) handleSchedulePreview(w http.ResponseWriter, r *http.Request) e
 	}
 
 	// The queues as the plan saw them, with what it does with each student.
-	groups, timeslots, err := loadQueues(tx, plan.eligibility, *session.TimetableID, sessionID)
+	groups, timeslots, err := loadQueues(tx, plan.eligibility, plan.members, *session.TimetableID)
 	if err != nil {
 		return err
 	}
