@@ -114,7 +114,7 @@ func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem stri
 		groupName[tg.GroupID], groupColor[tg.GroupID] = tg.GroupName, tg.GroupColor
 	}
 
-	groups := scheduling.AllocateSlots(plan.totalSlots-len(manual), schedulingGroups(timetableGroups))
+	groups := scheduling.AllocateSlots(plan.totalSlots-plan.manual, schedulingGroups(timetableGroups))
 	plan.quotas = groups
 	quotaLabel := map[int64]string{}
 	for _, g := range groups {
