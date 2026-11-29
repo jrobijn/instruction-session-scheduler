@@ -5,7 +5,7 @@ import {
   ActionMenu, Alert, Badge, Button, Checkbox, DescriptionList, Dialog, EmptyState, ExpandIcon, Field, Input,
   Page, PageHeader, Row, SortHeader, Stack, Table, Text, Tooltip, useConfirm, useToast,
 } from '../ui';
-import { GroupLabel, InvitationStatusBadge, InviteNextFlag } from '../components/StatusBadges';
+import { GroupLabel, InvitationStatusBadge } from '../components/StatusBadges';
 import { useT, getLocale } from '../i18n';
 import styles from './StudentsPage.module.css';
 import buddyStyles from '../components/BuddyRows.module.css';
@@ -30,8 +30,6 @@ interface Student {
   cooldown_until: string | null;
   group?: { id: number; name: string; color: string | null } | null;
   buddy_group?: { id: number; name: string } | null;
-  /** A pending "invite next" override: they jump their group's queue until invited. */
-  invite_next: boolean;
 }
 
 interface Timetable {
@@ -252,15 +250,6 @@ export default function StudentsPage() {
     }
   };
 
-  const toggleInviteNext = async (student: Student) => {
-    try {
-      await api.setStudentInviteNext(student.id, !student.invite_next);
-      load();
-    } catch (err: any) {
-      toast(err.message);
-    }
-  };
-
   const hasActiveCooldown = (s: Student) => s.cooldown_until && new Date(s.cooldown_until + 'Z') > new Date();
 
   const getCooldownInfo = (s: Student) => {
@@ -447,7 +436,6 @@ export default function StudentsPage() {
                       <Row gap={2}>
                         {!buddyMode && <ExpandIcon expanded={isExpanded} />}
                         <Text weight="medium">{fullName}</Text>
-                        {s.invite_next && <InviteNextFlag />}
                         {s.buddy_group && (
                           <Tooltip content={s.buddy_group.name}>
                             <span className={buddyStyles.buddyIcon}><Users /></span>
@@ -508,8 +496,6 @@ export default function StudentsPage() {
                         <ActionMenu actions={[
                           { label: t.edit, onClick: () => openEdit(s) },
                           { label: s.active ? t.deactivate : t.activate, onClick: () => toggleActive(s) },
-                          // Without a group there is no queue to jump.
-                          ...(s.group ? [{ label: s.invite_next ? t.cancelInviteNext : t.inviteNext, onClick: () => toggleInviteNext(s) }] : []),
                           { label: t.delete, onClick: () => handleDelete(s.id), danger: true },
                         ]} />
                       </Row>

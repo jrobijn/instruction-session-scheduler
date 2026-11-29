@@ -10,7 +10,6 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/db"
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/httpx"
-	"github.com/jrobijn/instruction-session-scheduler/backend/internal/queue"
 )
 
 type Student struct {
@@ -44,10 +43,6 @@ type StudentListItem struct {
 	Student
 	Group      *StudentGroup `json:"group"`
 	BuddyGroup *GroupRef     `json:"buddy_group"`
-
-	// InviteNext is set while an "invite next" override is pending (see queue.sql); only
-	// students in a group have a queue to jump.
-	InviteNext bool `json:"invite_next"`
 }
 
 type StudentGroup struct {
@@ -122,20 +117,9 @@ func (s *Server) studentRoutes() {
 			buddyByStudent[m.StudentID] = GroupRef{ID: m.BuddyGroupID, Name: strings.Join(namesByBuddyGroup[m.BuddyGroupID], " & ")}
 		}
 
-		queueMembers, err := queue.LoadMembers(s.db)
-		if err != nil {
-			return err
-		}
-
-		inviteNext := map[int64]bool{}
-		for _, m := range queueMembers {
-			inviteNext[m.ID] = m.InviteNextPendingSince != nil
-		}
-
 		out := make([]StudentListItem, len(students))
 		for i, st := range students {
 			out[i].Student = st
-			out[i].InviteNext = inviteNext[st.ID]
 			if g, ok := groupByStudent[st.ID]; ok {
 				out[i].Group = &g
 			}

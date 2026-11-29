@@ -366,15 +366,8 @@ func TestStudentInviteNext(t *testing.T) {
 	a, b := e.group("A"), e.group("B")
 	s := e.student("Ann", a)
 	path := studentPath(s, "invite-next")
-	listed := func() any {
-		for _, st := range e.admin(http.MethodGet, "/api/students", nil).status(http.StatusOK).array() {
-			if toInt64(st["id"]) == s {
-				return st["invite_next"]
-			}
-		}
-
-		t.Fatal("student not listed")
-		return nil
+	stored := func() any {
+		return e.row("SELECT invite_next_at FROM students WHERE id = ?", s)["invite_next_at"]
 	}
 
 	e.admin(http.MethodPut, path, map[string]any{}).wantError(http.StatusBadRequest, "enabled (boolean) is required")
@@ -383,18 +376,18 @@ func TestStudentInviteNext(t *testing.T) {
 		wantError(http.StatusNotFound, "Student not found")
 
 	e.admin(http.MethodPut, path, map[string]any{"enabled": true}).status(http.StatusOK)
-	if e.row("SELECT invite_next_at FROM students WHERE id = ?", s)["invite_next_at"] == nil || listed() != true {
+	if stored() == nil {
 		t.Fatal("invite-next not set")
 	}
 
 	// It belongs to the student, so it survives a change of group.
 	e.admin(http.MethodPut, studentPath(s, "groups"), map[string]any{"group_id": b}).status(http.StatusOK)
-	if listed() != true {
+	if stored() == nil {
 		t.Fatal("invite-next lost when moving to another group")
 	}
 
 	e.admin(http.MethodPut, path, map[string]any{"enabled": false}).status(http.StatusOK)
-	if e.row("SELECT invite_next_at FROM students WHERE id = ?", s)["invite_next_at"] != nil || listed() != false {
+	if stored() != nil {
 		t.Fatal("invite-next not cleared")
 	}
 
