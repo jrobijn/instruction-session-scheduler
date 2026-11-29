@@ -76,6 +76,13 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 
 	eligibleMembers := elig.filterMembers(members)
 
+	// All members, not only eligible ones: invited students pull up their buddies (takesAlong),
+	// and having an invitation makes them ineligible.
+	memberByID := map[int64]queue.Member{}
+	for _, m := range members {
+		memberByID[m.ID] = m
+	}
+
 	prefs, err := loadTimeslotPrefs(t.q, timetableID)
 	if err != nil {
 		return false, err
@@ -103,13 +110,14 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 	}
 
 	pick, found := scheduling.PickReplacement(scheduling.ReplacementInput{
-		Queue:   eligibleMembers,
-		Groups:  schedulingGroups(timetableGroups),
-		Allows:  prefs.allows,
-		Vacancy: scheduling.Vacancy{TimeslotID: vacated.TimeslotID, GroupID: vacancyGroup},
-		Buddies: buddies,
-		Invited: invited,
-		Random:  vacated.random(),
+		Queue:      eligibleMembers,
+		Groups:     schedulingGroups(timetableGroups),
+		Allows:     prefs.allows,
+		Vacancy:    scheduling.Vacancy{TimeslotID: vacated.TimeslotID, GroupID: vacancyGroup},
+		Buddies:    buddies,
+		TakesAlong: elig.takesAlong(memberByID),
+		Invited:    invited,
+		Random:     vacated.random(),
 	})
 	if !found {
 		t.afterCommit(func(*Server) { log.Printf("invite: no replacement for %s: no eligible student", vacated) })
@@ -170,7 +178,7 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 			GroupColor:           group.Color,
 			PreferredTimeslots:   preferredTimeslots,
 			PreferredDays:        preferredDays(replacement.PreferredDays, clubDays(t.q)),
-			BuddyPlacedNear:      buddyName,
+			BuddyPulledUpBy:      buddyName,
 		},
 		ReplacedStudent:   replacedName,
 		ReplacementReason: reason,

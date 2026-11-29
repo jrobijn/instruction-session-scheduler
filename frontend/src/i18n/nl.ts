@@ -464,6 +464,7 @@ const nl: Translations = {
   decisionGroupQuota: 'Groepstoewijzing',
   decisionPreferredTimeslots: 'Geaccepteerde tijdsloten',
   decisionPreferredDays: 'Geaccepteerde dagen',
+  decisionBuddyPulledUpBy: (name: string) => `Eerder dan hun beurt uitgenodigd met buddy: ${name}`,
   decisionBuddyPlacedNear: (name: string) => `Naast buddy geplaatst: ${name}`,
   decisionOverflow: 'Toegewezen in overloopronde (alle groepsquota vol)',
   decisionReplacedStudent: (name: string) => name ? `Vervangt ${name}` : 'Vervangt',

@@ -19,8 +19,12 @@ type ReplacementInput struct {
 	// Buddies lists each student's buddies.
 	Buddies Buddies
 
+	// TakesAlong reports whether a student may pull up a buddy (by id), as Input.TakesAlong
+	// does for Generate: here the student is invited, and the buddy is in the queue.
+	TakesAlong func(studentID, buddyID int64) bool
+
 	// Invited holds the students with an active (scheduled, invited or confirmed) invitation
-	// to the session: their buddies are pulled up.
+	// to the session: they pull up their buddies.
 	Invited map[int64]bool
 
 	// Random is the random source for picking another group (see PickReplacement).
@@ -58,7 +62,7 @@ type ReplacementPick struct {
 // PickReplacement chooses who gets a vacancy, among the students who may take its timeslot:
 //
 //  1. from the vacancy's group (for a vacancy without a group: the whole queue), the first in
-//     line whose buddy is invited to the session; failing that, the first in line;
+//     line whom an invited buddy may pull up (TakesAlong); failing that, the first in line;
 //  2. otherwise the first in line of another group, picked at random weighted by percentage.
 //     Buddies play no part here, as in Generate's overflow.
 //
@@ -108,10 +112,11 @@ func (in ReplacementInput) pickWithBuddies(q []queue.Member) ReplacementPick {
 		return ReplacementPick{Member: m, GroupID: m.GroupID, Rank: i + 1, Considered: len(q), SameGroup: true, PulledUpBy: pulledUpBy}
 	}
 
+	// With several invited buddies, the first in Buddies pulls the student up.
 	for i, m := range q {
-		for _, buddy := range in.Buddies[m.ID] {
-			if in.Invited[buddy] {
-				return pick(i, buddy)
+		for _, b := range in.Buddies[m.ID] {
+			if in.Invited[b] && in.TakesAlong(b, m.ID) {
+				return pick(i, b)
 			}
 		}
 	}

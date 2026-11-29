@@ -23,8 +23,23 @@ func TestReplacementPullsUpBuddyOfInvitedStudent(t *testing.T) {
 
 	var log map[string]any
 	json.Unmarshal([]byte(f.invitationOf("D")["decision_log"].(string)), &log)
-	if log["buddy_placed_near"] != "B Test" || log["candidate_rank"] != float64(2) || log["candidates_considered"] != float64(2) {
+	if log["buddy_pulled_up_by"] != "B Test" || log["candidate_rank"] != float64(2) || log["candidates_considered"] != float64(2) {
 		t.Fatalf("decision_log = %v, want buddy B, rank 2 of 2", log)
+	}
+}
+
+// B is invited but in another group than D: taking D along would give them a spot of B's
+// group's queue, so C, next in line, gets A's spot.
+func TestReplacementDoesNotTakeAlongBuddyFromOtherGroup(t *testing.T) {
+	f, _ := invitedPair(t)
+	b := f.row("SELECT id FROM students WHERE first_name = 'B'")["id"].(int64)
+	d := f.row("SELECT id FROM students WHERE first_name = 'D'")["id"].(int64)
+	f.buddies(b, d)
+	f.exec("UPDATE student_groups SET group_id = ? WHERE student_id = ?", f.group("Seniors"), b)
+
+	f.invitationAction("A", "decline", nil).status(http.StatusOK)
+	if st := f.statusOf("C"); st != "invited" {
+		t.Fatalf("C status = %s, want invited (B is in another group, so D isn't pulled up)", st)
 	}
 }
 

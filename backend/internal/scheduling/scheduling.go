@@ -8,11 +8,16 @@
 //
 //  1. Selection: each group gets its quota of slots (AllocateSlots) and takes that many
 //     students from the front of its queue, pulling buddies up along the way
-//     (selectWithBuddies).
+//     (selectWithBuddies, where Input.TakesAlong allows).
 //  2. Placement: the selected students are matched to timeslots (matcher), those with
 //     timeslot preferences first. A student who can't be placed is replaced by the next in
 //     their group's queue. Spots still free after that go to the remaining students of any
 //     group (overflow).
+//
+// Buddies come in twice, for two different questions. Who gets a spot: a student pulls up
+// only buddies TakesAlong allows, as that gives them a spot of the student's group. Where
+// students sit: a placed student goes near any buddy who got a spot, whatever their group,
+// as that takes nobody's spot.
 //
 // Iteration orders are deterministic on purpose: they decide who gets moved or placed.
 package scheduling
@@ -45,13 +50,17 @@ type Input struct {
 	// Buddies lists each student's buddies.
 	Buddies Buddies
 
+	// TakesAlong reports whether a student may pull up a buddy (by id) within their group's
+	// quota: that gives the buddy a spot of the student's group.
+	TakesAlong func(studentID, buddyID int64) bool
+
 	// Seed makes the overflow picks reproducible: the same seed gives the same picks.
 	Seed int64
 }
 
 // Buddies lists, per student, the other members of their buddy group (a student is in at
-// most one), in the order they were added. A student is placed near their first buddy who
-// is placed already, so the order matters.
+// most one), in the order they were added: the order matters, as the first that applies wins
+// (the buddy a student is placed near, or who pulls them up).
 type Buddies map[int64][]int64
 
 // Group is a timetable group: its share of the spots and the number of slots that gives it.
@@ -77,8 +86,13 @@ type Placement struct {
 	// group's queue, or in overflow among all overflow candidates.
 	Rank, Considered int
 
-	// PulledUpBy is the buddy who pulled the student up within their group's quota, if any.
+	// PulledUpBy is the buddy who pulled the student up within their group's quota, if any
+	// (Input.TakesAlong).
 	PulledUpBy *queue.Member
+
+	// PlacedNear is the placed buddy the student was placed near, if any: from any group, and
+	// not necessarily the one who pulled them up.
+	PlacedNear *queue.Member
 
 	// Overflow is set when the student was placed beyond the group quotas.
 	Overflow bool
@@ -117,11 +131,23 @@ type Result struct {
 func Generate(in Input) Result {
 	m := newMatcher(in.Timeslots, in.Allows, in.Buddies)
 
+	memberByID := map[int64]queue.Member{}
+	for _, st := range in.Queue {
+		memberByID[st.ID] = st
+	}
+
 	// A student goes in or near the timeslot of their first buddy who is placed already.
+	placedNear := map[int64]*queue.Member{}
 	place := func(sid int64) bool {
 		for _, buddy := range in.Buddies[sid] {
 			if ti, ok := m.placed[buddy]; ok {
-				return m.placeNearBuddy(sid, ti)
+				if !m.placeNearBuddy(sid, ti) {
+					return false
+				}
+
+				b := memberByID[buddy]
+				placedNear[sid] = &b
+				return true
 			}
 		}
 
@@ -140,7 +166,7 @@ func Generate(in Input) Result {
 	var selected []queue.Member
 	remaining := map[int64][]queue.Member{} // per group, the students not selected, in queue order
 	for _, g := range in.Groups {
-		sel, rest := selectWithBuddies(byGroup.group(g.ID), g.Slots, in.Buddies)
+		sel, rest := selectWithBuddies(byGroup.group(g.ID), g.Slots, in.Buddies, in.TakesAlong)
 		for _, s := range sel {
 			selected = append(selected, s.member)
 			choose(s.member, g.ID, s.pulledUpBy)
@@ -256,6 +282,7 @@ func Generate(in Input) Result {
 	for i, st := range placed {
 		out[i] = *chosen[st.ID]
 		out[i].Timeslot = m.placed[st.ID]
+		out[i].PlacedNear = placedNear[st.ID]
 	}
 
 	return Result{Placements: out, Skipped: skipped}

@@ -450,11 +450,11 @@ func TestGenerateScheduleBuddyPulledUp(t *testing.T) {
 
 	f.generate().status(http.StatusOK)
 	wantInvited(t, f.placements(), "A", "D")
-	if near := f.decisionLog("D")["buddy_placed_near"]; near != "A Test" {
-		t.Fatalf("buddy_placed_near = %v, want %q", near, "A Test")
+	if log := f.decisionLog("D"); log["buddy_pulled_up_by"] != "A Test" || log["buddy_placed_near"] != "A Test" {
+		t.Fatalf("D decision_log = %v, want pulled up by and placed near A", log)
 	}
-	if near := f.decisionLog("A")["buddy_placed_near"]; near != "" {
-		t.Fatalf("A buddy_placed_near = %v, want empty", near)
+	if log := f.decisionLog("A"); log["buddy_pulled_up_by"] != "" || log["buddy_placed_near"] != "" {
+		t.Fatalf("A decision_log = %v, want no buddy (placed before D)", log)
 	}
 }
 
@@ -486,6 +486,30 @@ func TestGenerateScheduleBuddyInOtherGroupNotPulledUp(t *testing.T) {
 
 	f.generate().status(http.StatusOK)
 	wantInvited(t, f.placements(), "A1", "B1")
+}
+
+func TestGenerateScheduleBuddyInOtherGroupPlacedTogether(t *testing.T) {
+	// A1 prefers 20:00. Their buddy B1 gets a spot of group B, not by being taken along, and is
+	// still placed with A1 rather than in the earliest free timeslot.
+	f := newScheduleFixture(t, []string{"18:00", "19:00", "20:00"}, 2)
+	a := f.groupIn("A", 50)
+	b := f.groupIn("B", 50)
+	a1 := f.student("A1", a)
+	f.student("A2", a)
+	f.student("A3", a)
+	b1 := f.student("B1", b)
+	f.student("B2", b)
+	f.student("B3", b)
+	f.preferTimeslots(a1, f.timetable, f.timeslots[2])
+	f.buddies(a1, b1)
+
+	f.generate().status(http.StatusOK)
+	p := f.placements()
+	wantStart(t, p, "A1", "20:00")
+	wantStart(t, p, "B1", "20:00")
+	if log := f.decisionLog("B1"); log["buddy_placed_near"] != "A1 Test" || log["buddy_pulled_up_by"] != "" {
+		t.Fatalf("B1 decision_log = %v, want placed near A1, not pulled up", log)
+	}
 }
 
 // --- manual invitations and regeneration ------------------------------------------------

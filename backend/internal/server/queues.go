@@ -59,9 +59,9 @@ type QueueOverride struct {
 type QueueBuddy struct {
 	Buddy
 
-	// Apart says why the buddy can't be invited together with the student: otherGroup, noGroup,
-	// or an exclusion of sessionEligibility (inactive, invited, otherDay, cooldown). Empty if
-	// they can.
+	// Apart says why the buddy can't be taken along with the student (sessionEligibility.apart):
+	// noGroup, otherGroup, or one of their exclusions (inactive, invited, otherDay, cooldown).
+	// Empty if they can.
 	Apart string `json:"apart"`
 }
 
@@ -138,17 +138,7 @@ func loadQueues(q db.Querier, elig *sessionEligibility, members []queue.Member, 
 						continue
 					}
 
-					// Buddies are only taken along from their own group's queue.
-					var apart string
-					if bm, inQueue := memberByID[b.ID]; !inQueue {
-						apart = "noGroup"
-					} else if bm.GroupID != m.GroupID {
-						apart = "otherGroup"
-					} else {
-						apart = elig.exclusion(bm)
-					}
-
-					e.Buddies = append(e.Buddies, QueueBuddy{Buddy: b, Apart: apart})
+					e.Buddies = append(e.Buddies, QueueBuddy{Buddy: b, Apart: elig.apart(m, b.ID, memberByID)})
 				}
 			}
 

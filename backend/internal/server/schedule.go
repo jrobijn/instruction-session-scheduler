@@ -186,13 +186,19 @@ func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem stri
 		return plan, "No eligible students found. Ensure students have group memberships with access to disciplines.", nil
 	}
 
+	memberByID := map[int64]queue.Member{}
+	for _, m := range plan.members {
+		memberByID[m.ID] = m
+	}
+
 	result := scheduling.Generate(scheduling.Input{
-		Queue:     eligibleMembers,
-		Groups:    groups,
-		Timeslots: timeslotCapacity,
-		Allows:    prefs.allows,
-		Buddies:   buddies,
-		Seed:      session.ID, // regenerating the same session yields the same overflow picks
+		Queue:      eligibleMembers,
+		Groups:     groups,
+		Timeslots:  timeslotCapacity,
+		Allows:     prefs.allows,
+		Buddies:    buddies,
+		TakesAlong: plan.eligibility.takesAlong(memberByID),
+		Seed:       session.ID, // regenerating the same session yields the same overflow picks
 	})
 
 	plan.skipped = result.Skipped
@@ -204,13 +210,17 @@ func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem stri
 		slotID := freeSlots[p.Timeslot][0]
 		freeSlots[p.Timeslot] = freeSlots[p.Timeslot][1:]
 
-		var quota, buddyOf string
+		var quota, pulledUpBy, placedNear string
 		if !p.Overflow {
 			quota = quotaLabel[p.GroupID]
 		}
 
 		if p.PulledUpBy != nil {
-			buddyOf = p.PulledUpBy.FirstName + " " + p.PulledUpBy.LastName
+			pulledUpBy = p.PulledUpBy.FirstName + " " + p.PulledUpBy.LastName
+		}
+
+		if p.PlacedNear != nil {
+			placedNear = p.PlacedNear.FirstName + " " + p.PlacedNear.LastName
 		}
 
 		plan.invitations = append(plan.invitations, plannedInvitation{
@@ -228,10 +238,11 @@ func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem stri
 					GroupColor:           groupColor[p.GroupID],
 					PreferredTimeslots:   prefs.startTimes(st.ID, timeslots),
 					PreferredDays:        preferredDays(st.PreferredDays, days),
-					BuddyPlacedNear:      buddyOf,
+					BuddyPulledUpBy:      pulledUpBy,
 				},
-				GroupQuota: quota,
-				Overflow:   p.Overflow,
+				GroupQuota:      quota,
+				Overflow:        p.Overflow,
+				BuddyPlacedNear: placedNear,
 			},
 		})
 	}

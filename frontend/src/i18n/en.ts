@@ -462,6 +462,7 @@ const en = {
   decisionGroupQuota: 'Group allocation',
   decisionPreferredTimeslots: 'Accepted timeslots',
   decisionPreferredDays: 'Accepted days',
+  decisionBuddyPulledUpBy: (name: string) => `Invited ahead of their turn with buddy: ${name}`,
   decisionBuddyPlacedNear: (name: string) => `Placed near buddy: ${name}`,
   decisionOverflow: 'Assigned in overflow pass (all group quotas filled)',
   decisionReplacedStudent: (name: string) => name ? `Replacing ${name}` : 'Replacing',

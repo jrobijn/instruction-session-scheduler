@@ -24,6 +24,10 @@ func onlyIn(only map[int64][]int64) func(studentID, timeslotID int64) bool {
 
 func anyTimeslot(int64, int64) bool { return true }
 
+func anyBuddy(int64, int64) bool { return true }
+
+func noBuddy(int64, int64) bool { return false }
+
 func TestAllocateSlots(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -124,11 +128,12 @@ func TestGenerateOverflow(t *testing.T) {
 func TestGenerateBuddyPlacedNearBuddy(t *testing.T) {
 	// 1 can only take the last timeslot; their buddy 2 is placed there too, not in the earliest.
 	got := Generate(Input{
-		Queue:     []queue.Member{member(1, 1), member(2, 1)},
-		Groups:    []Group{{ID: 1, Percentage: 100, Slots: 2}},
-		Timeslots: []Timeslot{{ID: 10, Capacity: 2}, {ID: 20, Capacity: 2}},
-		Allows:    onlyIn(map[int64][]int64{1: {20}}),
-		Buddies:   Buddies{1: {2}, 2: {1}},
+		Queue:      []queue.Member{member(1, 1), member(2, 1)},
+		Groups:     []Group{{ID: 1, Percentage: 100, Slots: 2}},
+		Timeslots:  []Timeslot{{ID: 10, Capacity: 2}, {ID: 20, Capacity: 2}},
+		Allows:     onlyIn(map[int64][]int64{1: {20}}),
+		Buddies:    Buddies{1: {2}, 2: {1}},
+		TakesAlong: noBuddy,
 	}).Placements
 	for _, p := range got {
 		if p.Timeslot != 1 {
@@ -137,15 +142,71 @@ func TestGenerateBuddyPlacedNearBuddy(t *testing.T) {
 	}
 }
 
+func TestGenerateTakesAlongOnlyListedBuddies(t *testing.T) {
+	// Quota 2: 1 and 3 are buddies, but 1 only pulls 3 up ahead of 2 when TakesAlong allows.
+	in := Input{
+		Queue:      []queue.Member{member(1, 1), member(2, 1), member(3, 1)},
+		Groups:     []Group{{ID: 1, Percentage: 100, Slots: 2}},
+		Timeslots:  []Timeslot{{ID: 10, Capacity: 2}},
+		Allows:     anyTimeslot,
+		Buddies:    Buddies{1: {3}, 3: {1}},
+		TakesAlong: noBuddy,
+	}
+	placed := func() []int64 {
+		var ids []int64
+		for _, p := range Generate(in).Placements {
+			ids = append(ids, p.Member.ID)
+		}
+
+		slices.Sort(ids)
+		return ids
+	}
+
+	if got := placed(); !slices.Equal(got, []int64{1, 2}) {
+		t.Errorf("TakesAlong turns 3 down: placed %v, want [1 2]", got)
+	}
+
+	in.TakesAlong = anyBuddy
+	if got := placed(); !slices.Equal(got, []int64{1, 3}) {
+		t.Errorf("TakesAlong allows 3: placed %v, want [1 3]", got)
+	}
+}
+
+func TestGeneratePlacesBuddiesFromOtherGroupsTogether(t *testing.T) {
+	// 1 (group 1) and 3 (group 2) are buddies who each get a spot of their own group: not taken
+	// along, but still placed together. 2 fills timeslot 10 next to 1 first and moves to 20.
+	got := Generate(Input{
+		Queue:      []queue.Member{member(1, 1), member(2, 1), member(3, 2)},
+		Groups:     []Group{{ID: 1, Percentage: 50, Slots: 2}, {ID: 2, Percentage: 50, Slots: 1}},
+		Timeslots:  []Timeslot{{ID: 10, Capacity: 2}, {ID: 20, Capacity: 2}},
+		Allows:     anyTimeslot,
+		Buddies:    Buddies{1: {3}, 3: {1}},
+		TakesAlong: anyBuddy,
+	}).Placements
+	timeslot := map[int64]int{}
+	for _, p := range got {
+		timeslot[p.Member.ID] = p.Timeslot
+		if p.Member.ID == 3 && (p.GroupID != 2 || p.PulledUpBy != nil || p.PlacedNear == nil || p.PlacedNear.ID != 1) {
+			t.Errorf("3 placed as %+v, want in group 2's quota, not pulled up, placed near 1", p)
+		}
+	}
+
+	want := map[int64]int{1: 0, 2: 1, 3: 0}
+	if !maps.Equal(timeslot, want) {
+		t.Errorf("timeslots %v, want %v", timeslot, want)
+	}
+}
+
 func TestGenerateMovesOthersForBuddy(t *testing.T) {
 	// In queue order 1 and 2 fill timeslot 10 and 3 goes to 20. 1's buddy 4 comes last: 2,
 	// who has no buddies, moves to 20 so 4 can join 1 instead of taking the free spot in 20.
 	got := Generate(Input{
-		Queue:     []queue.Member{member(1, 1), member(2, 1), member(3, 1), member(4, 1)},
-		Groups:    []Group{{ID: 1, Percentage: 100, Slots: 4}},
-		Timeslots: []Timeslot{{ID: 10, Capacity: 2}, {ID: 20, Capacity: 2}},
-		Allows:    anyTimeslot,
-		Buddies:   Buddies{1: {4}, 4: {1}},
+		Queue:      []queue.Member{member(1, 1), member(2, 1), member(3, 1), member(4, 1)},
+		Groups:     []Group{{ID: 1, Percentage: 100, Slots: 4}},
+		Timeslots:  []Timeslot{{ID: 10, Capacity: 2}, {ID: 20, Capacity: 2}},
+		Allows:     anyTimeslot,
+		Buddies:    Buddies{1: {4}, 4: {1}},
+		TakesAlong: noBuddy,
 	}).Placements
 	timeslot := map[int64]int{}
 	for _, p := range got {

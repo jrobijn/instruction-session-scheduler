@@ -58,6 +58,34 @@ func (e *sessionEligibility) exclusion(m queue.Member) string {
 	return ""
 }
 
+// apart returns why m can't take their buddy along, ahead of the buddy's turn within m's
+// group's quota: "noGroup" if the buddy is in no group (not in members, which are all students
+// in a group, by id), "otherGroup" if in another group than m, as taking them along would give
+// them a spot of m's group, or the buddy's exclusion; "" if m can. m's own exclusion doesn't
+// matter: an invited student pulls up buddies for a replacement. Buddies who can't be taken
+// along are still placed near m when both get a spot (see package scheduling).
+func (e *sessionEligibility) apart(m queue.Member, buddyID int64, members map[int64]queue.Member) string {
+	b, ok := members[buddyID]
+	switch {
+	case !ok:
+		return "noGroup"
+	case b.GroupID != m.GroupID:
+		return "otherGroup"
+	}
+
+	return e.exclusion(b)
+}
+
+// takesAlong reports whether a student may take a buddy along (by id), by apart: TakesAlong
+// for scheduling.Generate and scheduling.PickReplacement, so they decide as the queues show.
+// members are all students in a group, by id; a student who isn't in one takes nobody along.
+func (e *sessionEligibility) takesAlong(members map[int64]queue.Member) func(studentID, buddyID int64) bool {
+	return func(studentID, buddyID int64) bool {
+		m, ok := members[studentID]
+		return ok && e.apart(m, buddyID, members) == ""
+	}
+}
+
 // loadEligibility loads who can be invited to the session with sessionID on date, from the
 // timetable's groups. With anyDay, preferred days don't matter. loc is the club's timezone (see
 // clubLocation): read it through q, as s.db can't be used while a transaction is open.

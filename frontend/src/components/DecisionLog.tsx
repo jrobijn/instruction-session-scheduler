@@ -1,4 +1,4 @@
-import { Check, Info, NotebookPen, Shuffle, Users } from 'lucide-react';
+import { Check, Info, NotebookPen, Shuffle, UserPlus, Users } from 'lucide-react';
 import { useT, getLocale } from '../i18n';
 import { Badge, Popover } from '../ui';
 import { GroupLabel } from './StatusBadges';
@@ -16,7 +16,10 @@ interface DecisionLogData {
   group_quota: string | null;
   preferred_timeslots: string[] | null;
   preferred_days: number[] | null;
-  buddy_placed_near: string | null;
+  /** The buddy who pulled them up, ahead of their turn. */
+  buddy_pulled_up_by?: string | null;
+  /** The buddy they were placed near, from any group; only in a generated schedule. */
+  buddy_placed_near?: string | null;
   overflow: boolean;
   replaced_student: string | null;
   replacement_reason: string | null;
@@ -108,8 +111,11 @@ export default function DecisionLog({ decisionLog }: { decisionLog: string | nul
         </div>
       )}
 
-      {(data.buddy_placed_near || data.overflow || isReplacement) && (
+      {(data.buddy_pulled_up_by || data.buddy_placed_near || data.overflow || isReplacement) && (
         <div className={styles.section}>
+          {data.buddy_pulled_up_by && (
+            <p className={styles.message}><UserPlus />{t.decisionBuddyPulledUpBy(data.buddy_pulled_up_by)}</p>
+          )}
           {data.buddy_placed_near && (
             <p className={styles.message}><Users />{t.decisionBuddyPlacedNear(data.buddy_placed_near)}</p>
           )}
