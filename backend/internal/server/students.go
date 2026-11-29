@@ -699,6 +699,12 @@ func (s *Server) studentRoutes() {
 	// Toggle "invite next": the student jumps their group's queue until they get a counted
 	// invitation.
 	s.adminRoute("PUT /api/students/{id}/invite-next", func(w http.ResponseWriter, r *http.Request) error {
+		id, ok := pathID(r, "id")
+		if !ok {
+			httpx.Error(w, http.StatusNotFound, "Student not found")
+			return nil
+		}
+
 		type request struct {
 			Enabled *bool `json:"enabled"`
 		}
@@ -711,12 +717,6 @@ func (s *Server) studentRoutes() {
 
 		if in.Enabled == nil {
 			httpx.Error(w, http.StatusBadRequest, "enabled (boolean) is required")
-			return nil
-		}
-
-		id, ok := pathID(r, "id")
-		if !ok {
-			httpx.Error(w, http.StatusNotFound, "Student not found")
 			return nil
 		}
 

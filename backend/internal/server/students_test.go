@@ -413,7 +413,7 @@ func TestStudentRoutesRejectBadInput(t *testing.T) {
 		notFound("PUT", "/api/students/x/groups", map[string]any{}, "Student not found"),
 		notFound("PUT", "/api/students/x/cooldown", map[string]any{"days": 1}, "Student not found"),
 		notFound("DELETE", "/api/students/x/cooldown", nil, "Student not found"),
-		notFound("PUT", "/api/students/x/invite-next", map[string]any{"enabled": true}, "Student not found"),
+		notFound("PUT", "/api/students/x/invite-next", map[string]any{}, "Student not found"),
 		badJSON("POST", "/api/students"),
 		badJSON("PUT", p("/api/students/%d", st)),
 		badJSON("PUT", p("/api/students/%d/preferred-timeslots/%d", st, tt)),
