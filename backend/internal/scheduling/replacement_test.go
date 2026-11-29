@@ -13,9 +13,11 @@ func TestPickReplacement(t *testing.T) {
 	allows := onlyIn(map[int64][]int64{1: {10}})
 	groups := []Group{{ID: 1, Percentage: 50}, {ID: 2, Percentage: 0}, {ID: 3, Percentage: 50}}
 
-	// 5 is buddies with 100, 6 with 101 (neither in the queue: they are invited already or not
-	// eligible). 2 is buddies with 102, who declined (not invited).
-	buddies := Buddies{5: {100}, 100: {5}, 6: {101}, 101: {6}, 2: {102}, 102: {2}}
+	// Buddies of 5 are 103 and 100, of 6 101 and 104 (none in the queue: they are invited
+	// already or not eligible). 104 may not pull 6 up (say, another group). 102 is 2's buddy,
+	// but declined (not invited).
+	buddies := Buddies{5: {103, 100}, 100: {5}, 103: {5}, 6: {104, 101}, 101: {6}, 104: {6}, 2: {102}, 102: {2}}
+	takesAlong := func(studentID, _ int64) bool { return studentID != 104 }
 
 	tests := []struct {
 		name    string
@@ -31,13 +33,17 @@ func TestPickReplacement(t *testing.T) {
 		{"no group: first of the whole queue", q, Vacancy{TimeslotID: 20}, nil,
 			ReplacementPick{Member: q[1], GroupID: 2, Rank: 1, Considered: 5, SameGroup: true}},
 
-		{"buddy of an invited student pulled up", q, Vacancy{TimeslotID: 10, GroupID: 1}, []int64{100},
+		{"taken along by an invited student", q, Vacancy{TimeslotID: 10, GroupID: 1}, []int64{100},
 			ReplacementPick{Member: q[4], GroupID: 1, Rank: 3, Considered: 3, SameGroup: true, PulledUpBy: 100}},
-		{"buddy in another group not pulled up", q, Vacancy{TimeslotID: 10, GroupID: 1}, []int64{101},
+		{"the first invited buddy pulls up", q, Vacancy{TimeslotID: 10, GroupID: 1}, []int64{100, 103},
+			ReplacementPick{Member: q[4], GroupID: 1, Rank: 3, Considered: 3, SameGroup: true, PulledUpBy: 103}},
+		{"taken along only from the vacancy's group", q, Vacancy{TimeslotID: 10, GroupID: 1}, []int64{101},
 			ReplacementPick{Member: q[0], GroupID: 1, Rank: 1, Considered: 3, SameGroup: true}},
-		{"no group: buddy pulled up across groups", q, Vacancy{TimeslotID: 20}, []int64{101},
+		{"no group: taken along from the whole queue", q, Vacancy{TimeslotID: 20}, []int64{101},
 			ReplacementPick{Member: q[5], GroupID: 2, Rank: 5, Considered: 5, SameGroup: true, PulledUpBy: 101}},
-		{"first pulled-up buddy in line wins", q, Vacancy{TimeslotID: 20}, []int64{100, 101},
+		{"not pulled up when TakesAlong says no", q, Vacancy{TimeslotID: 20}, []int64{104},
+			ReplacementPick{Member: q[1], GroupID: 2, Rank: 1, Considered: 5, SameGroup: true}},
+		{"first taken-along student in line wins", q, Vacancy{TimeslotID: 20}, []int64{100, 101},
 			ReplacementPick{Member: q[4], GroupID: 1, Rank: 4, Considered: 5, SameGroup: true, PulledUpBy: 100}},
 
 		// Group 1 is empty: groups 2 (weight 0) and 3 (weight 50) are left, so 3 is picked.
@@ -53,7 +59,7 @@ func TestPickReplacement(t *testing.T) {
 
 		got, ok := PickReplacement(ReplacementInput{
 			Queue: tc.queue, Groups: groups, Allows: allows, Vacancy: tc.vacancy,
-			Buddies: buddies, Invited: invited, Random: scripted(0),
+			Buddies: buddies, TakesAlong: takesAlong, Invited: invited, Random: scripted(0),
 		})
 		if !ok || got.Member.ID != tc.want.Member.ID || got.GroupID != tc.want.GroupID || got.Rank != tc.want.Rank ||
 			got.Considered != tc.want.Considered || got.SameGroup != tc.want.SameGroup || got.PulledUpBy != tc.want.PulledUpBy {

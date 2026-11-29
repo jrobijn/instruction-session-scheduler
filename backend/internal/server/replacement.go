@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/db"
+	"github.com/jrobijn/instruction-session-scheduler/backend/internal/queue"
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/scheduling"
 )
 
@@ -63,9 +64,23 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 		return false, err
 	}
 
-	eligible, err := eligibleQueue(t.q, clubLocation(t.q), sessionID, sessionDate, timetableID)
+	eligibility, err := loadEligibility(t.q, clubLocation(t.q), sessionID, sessionDate, false, timetableID)
 	if err != nil {
 		return false, err
+	}
+
+	members, err := queue.LoadMembers(t.q, sessionID)
+	if err != nil {
+		return false, err
+	}
+
+	eligibleMembers := eligibility.filterMembers(members)
+
+	// All members, not only eligible ones: invited students pull up their buddies (takesAlong),
+	// and having an invitation makes them ineligible.
+	memberByID := map[int64]queue.Member{}
+	for _, m := range members {
+		memberByID[m.ID] = m
 	}
 
 	prefs, err := loadTimeslotPrefs(t.q, timetableID)
@@ -95,13 +110,14 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 	}
 
 	pick, found := scheduling.PickReplacement(scheduling.ReplacementInput{
-		Queue:   eligible,
-		Groups:  schedulingGroups(timetableGroups),
-		Allows:  prefs.allows,
-		Vacancy: scheduling.Vacancy{TimeslotID: vacated.TimeslotID, GroupID: vacancyGroup},
-		Buddies: buddies,
-		Invited: invited,
-		Random:  vacated.random(),
+		Queue:      eligibleMembers,
+		Groups:     schedulingGroups(timetableGroups),
+		Allows:     prefs.allows,
+		Vacancy:    scheduling.Vacancy{TimeslotID: vacated.TimeslotID, GroupID: vacancyGroup},
+		Buddies:    buddies,
+		TakesAlong: eligibility.takesAlong(memberByID),
+		Invited:    invited,
+		Random:     vacated.random(),
 	})
 	if !found {
 		t.afterCommit(func(*Server) { log.Printf("invite: no replacement for %s: no eligible student", vacated) })
@@ -162,7 +178,7 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 			GroupColor:           group.Color,
 			PreferredTimeslots:   preferredTimeslots,
 			PreferredDays:        preferredDays(replacement.PreferredDays, clubDays(t.q)),
-			BuddyPlacedNear:      buddyName,
+			BuddyPulledUpBy:      buddyName,
 		},
 		ReplacedStudent:   replacedName,
 		ReplacementReason: reason,

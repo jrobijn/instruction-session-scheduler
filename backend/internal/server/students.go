@@ -695,4 +695,43 @@ func (s *Server) studentRoutes() {
 		httpx.OK(w, row)
 		return nil
 	})
+
+	// Toggle "invite next": the student jumps their group's queue until they get a counted
+	// invitation.
+	s.adminRoute("PUT /api/students/{id}/invite-next", func(w http.ResponseWriter, r *http.Request) error {
+		id, ok := pathID(r, "id")
+		if !ok {
+			httpx.Error(w, http.StatusNotFound, "Student not found")
+			return nil
+		}
+
+		type request struct {
+			Enabled *bool `json:"enabled"`
+		}
+
+		in, err := decode[request](r)
+		if err != nil {
+			httpx.Error(w, http.StatusBadRequest, err.Error())
+			return nil
+		}
+
+		if in.Enabled == nil {
+			httpx.Error(w, http.StatusBadRequest, "enabled (boolean) is required")
+			return nil
+		}
+
+		res, err := s.db.Exec(`
+			UPDATE students SET invite_next_at = CASE WHEN ? THEN datetime('now') END
+			WHERE id = ? AND deleted_at IS NULL`, *in.Enabled, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			httpx.Error(w, http.StatusNotFound, "Student not found")
+			return nil
+		}
+
+		httpx.Success(w)
+		return nil
+	})
 }

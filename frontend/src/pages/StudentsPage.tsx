@@ -10,6 +10,13 @@ import { useT, getLocale } from '../i18n';
 import styles from './StudentsPage.module.css';
 import buddyStyles from '../components/BuddyRows.module.css';
 
+interface StudentInvitation {
+  id: number;
+  status: string;
+  session_date: string;
+  start_time: string;
+}
+
 interface Student {
   id: number;
   first_name: string;
@@ -63,6 +70,7 @@ export default function StudentsPage() {
   const [expandedStudent, setExpandedStudent] = useState<number | null>(null);
   const [detailTimetables, setDetailTimetables] = useState<Timetable[]>([]);
   const [detailTimeslotPrefs, setDetailTimeslotPrefs] = useState<Record<number, number[]>>({});
+  const [detailInvitations, setDetailInvitations] = useState<StudentInvitation[]>([]);
   const [historyModal, setHistoryModal] = useState<Student | null>(null);
   const [historyEntries, setHistoryEntries] = useState<InvitationHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -322,6 +330,7 @@ export default function StudentsPage() {
   const toggleExpanded = async (s: Student) => {
     if (expandedStudent === s.id) { setExpandedStudent(null); return; }
     setExpandedStudent(s.id);
+    setDetailInvitations([]);
     try {
       const allTt = await api.getTimetables();
       const active = allTt.filter((tt: Timetable) => tt.active && tt.status === 'saved');
@@ -330,8 +339,13 @@ export default function StudentsPage() {
         return { ...tt, timeslots: detail.timeslots };
       }));
       setDetailTimetables(withTs);
-      setDetailTimeslotPrefs(await api.getStudentPreferredTimeslots(s.id));
-    } catch { setDetailTimetables([]); setDetailTimeslotPrefs({}); }
+      const [prefs, invitations] = await Promise.all([
+        api.getStudentPreferredTimeslots(s.id),
+        api.getStudentInvitations(s.id),
+      ]);
+      setDetailTimeslotPrefs(prefs);
+      setDetailInvitations(invitations);
+    } catch { setDetailTimetables([]); setDetailTimeslotPrefs({}); setDetailInvitations([]); }
   };
 
   if (loading) return <Page><Text tone="muted">{t.loading}</Text></Page>;
@@ -518,6 +532,21 @@ export default function StudentsPage() {
                             ),
                           }] : []),
                           { label: t.group, value: s.group ? <GroupLabel name={s.group.name} color={s.group.color} /> : t.noData },
+                          {
+                            label: t.activeInvitations,
+                            value: detailInvitations.length > 0 ? (
+                              <Stack gap={1}>
+                                {detailInvitations.map(inv => (
+                                  <Row key={inv.id} gap={2}>
+                                    <Text mono>
+                                      {new Date(inv.session_date + 'T00:00:00').toLocaleDateString(dateLocale)} {inv.start_time.slice(0, 5)}
+                                    </Text>
+                                    <InvitationStatusBadge status={inv.status} />
+                                  </Row>
+                                ))}
+                              </Stack>
+                            ) : t.noData,
+                          },
                           ...(cooldownInfo ? [{
                             label: t.cooldown,
                             value: <Text tone="danger">{t.cooldownDetail(cooldownInfo.days, cooldownInfo.date)}</Text>,

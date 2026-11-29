@@ -21,8 +21,9 @@ type candidateLog struct {
 	PreferredTimeslots   []string `json:"preferred_timeslots"`
 	PreferredDays        []int    `json:"preferred_days"`
 
-	// BuddyPlacedNear is the name of the buddy who pulled the student up, if any.
-	BuddyPlacedNear string `json:"buddy_placed_near"`
+	// BuddyPulledUpBy is the name of the buddy who pulled the student up, ahead of their turn,
+	// if any.
+	BuddyPulledUpBy string `json:"buddy_pulled_up_by"`
 }
 
 // batchLog is the decision log of an invitation made by generating a schedule.
@@ -30,6 +31,10 @@ type batchLog struct {
 	candidateLog
 	GroupQuota string `json:"group_quota"`
 	Overflow   bool   `json:"overflow"`
+
+	// BuddyPlacedNear is the name of the buddy the student was placed near, from any group, if
+	// any. A replacement takes the vacated spot's timeslot, so it has none.
+	BuddyPlacedNear string `json:"buddy_placed_near"`
 }
 
 // replacementLog is the decision log of an invitation for a vacated spot.
