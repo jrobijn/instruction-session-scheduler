@@ -17,18 +17,14 @@ func (s *Server) scheduleInvitationExpiry(invitationID int64, at time.Time) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 
-		// A panic here would end the process: unlike handlers, timer callbacks have no
-		// net/http to recover them. A panic before the commit rolls the expiry back, so the
-		// invitation is expired again on the next restart (see rehydrateTimers); one in a
-		// side effect after the commit loses the side effects not yet run.
+		// No net/http recovers panics here. A rolled-back expiry is retried on restart.
 		defer func() {
 			if p := recover(); p != nil {
 				log.Printf("timer: panic expiring invitation %d: %v\n%s", invitationID, p, debug.Stack())
 			}
 		}()
 
-		// Stop can't stop a callback that already fired, so skip if this timer was
-		// cancelled or rescheduled while waiting for the lock.
+		// Cancelled or rescheduled while waiting for the lock.
 		if s.timers[invitationID] != timer {
 			log.Printf("timer: invitation %d expiry fired after it was cancelled or rescheduled, skipped", invitationID)
 			return

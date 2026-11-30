@@ -9,44 +9,34 @@ import (
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/queue"
 )
 
-// Queues per timetable group: who can be invited, in the order the scheduler takes them, and who
-// can't and why. GET /api/timetables/:id/queues shows them as they stand today; the session's
-// schedule preview (schedule.go) shows them for its date, next to what generating
-// would do.
+// Queues per timetable group: who can be invited, in the order the scheduler takes them, and
+// who can't and why. Shown as of today on the timetable, and for its date in a session's
+// schedule preview.
 
 // QueueGroup is a timetable group's queue for a date.
 type QueueGroup struct {
-	GroupID    int64  `json:"group_id"`
-	GroupName  string `json:"group_name"`
-	GroupColor string `json:"group_color"`
-	Percentage int64  `json:"percentage"`
-
-	// Queue are the members who can be invited, in queue order; Unavailable the others, in the
-	// order the queue would have had them.
-	Queue       []QueueEntry `json:"queue"`
-	Unavailable []QueueEntry `json:"unavailable"`
+	GroupID     int64        `json:"group_id"`
+	GroupName   string       `json:"group_name"`
+	GroupColor  string       `json:"group_color"`
+	Percentage  int64        `json:"percentage"`
+	Queue       []QueueEntry `json:"queue"`       // who can be invited, in queue order
+	Unavailable []QueueEntry `json:"unavailable"` // the others, also in queue order
 }
 
 // QueueEntry is a student in a group's queue.
 type QueueEntry struct {
-	ID            int64          `json:"id"`
-	FirstName     string         `json:"first_name"`
-	LastName      string         `json:"last_name"`
-	Position      *int           `json:"queue_position"` // 1-based in the group's queue; nil if unavailable
-	LastTurnAt    *string        `json:"last_turn_at"`
-	CooldownUntil *string        `json:"cooldown_until"` // as stored
-	InviteNext    bool           `json:"invite_next"`
-	QueueOverride *QueueOverride `json:"queue_override"`
-	BuddyGroupID  *int64         `json:"buddy_group_id"`
-	Buddies       []QueueBuddy   `json:"buddies"` // the other members of their buddy group
-
-	// PreferredTimeslots are the start times of the timetable's timeslots the student prefers;
-	// null if they have no preference.
-	PreferredTimeslots []string `json:"preferred_timeslots"`
-
-	// Unavailable says why an unavailable student can't be invited: an exclusion of
-	// sessionEligibility. Empty for students in the queue.
-	Unavailable string `json:"unavailable"`
+	ID                 int64          `json:"id"`
+	FirstName          string         `json:"first_name"`
+	LastName           string         `json:"last_name"`
+	Position           *int           `json:"queue_position"` // 1-based in the group's queue; nil if unavailable
+	LastTurnAt         *string        `json:"last_turn_at"`
+	CooldownUntil      *string        `json:"cooldown_until"` // as stored
+	InviteNext         bool           `json:"invite_next"`
+	QueueOverride      *QueueOverride `json:"queue_override"`
+	BuddyGroupID       *int64         `json:"buddy_group_id"`
+	Buddies            []QueueBuddy   `json:"buddies"`
+	PreferredTimeslots []string       `json:"preferred_timeslots"` // start times; null if no preference
+	Unavailable        Exclusion      `json:"unavailable"`         // "" if in the queue
 }
 
 // QueueOverride says which event placed a member at the back of the queue.
@@ -58,16 +48,11 @@ type QueueOverride struct {
 // QueueBuddy is a buddy of a student in a queue.
 type QueueBuddy struct {
 	Buddy
-
-	// Apart says why the buddy can't be taken along with the student (sessionEligibility.apart):
-	// noGroup, otherGroup, or one of their exclusions (inactive, invited, otherDay, cooldown).
-	// Empty if they can.
-	Apart string `json:"apart"`
+	Apart Exclusion `json:"apart"` // "" if they can be pulled up
 }
 
-// loadQueues lists the queue of each of the timetable's groups, in their configured order, as
-// eligibility sees who can be invited. members are all students in a group, in queue order
-// (queue.LoadMembers). It also returns the timetable's timeslots.
+// loadQueues lists the queue of each of the timetable's groups, in configured order, and
+// returns the timetable's timeslots. members are all students in a group, in queue order.
 func loadQueues(q db.Querier, eligibility *sessionEligibility, members []queue.Member, timetableID int64) ([]QueueGroup, []Timeslot, error) {
 	groups, err := timetableGroups(q, timetableID)
 	if err != nil {
@@ -149,8 +134,8 @@ func loadQueues(q db.Querier, eligibility *sessionEligibility, members []queue.M
 	return out, timeslots, nil
 }
 
-// queueSeed is the seed that breaks ties in queues shown outside a session: the id of the next
-// session still to be sent, so they show that session's order; 0 without one.
+// queueSeed breaks ties in queues shown outside a session: the id of the next unsent session,
+// so they match its order; 0 without one.
 func (s *Server) queueSeed(q db.Querier) (int64, error) {
 	seed, _, err := db.One[int64](q, `
 		SELECT id FROM training_sessions
@@ -160,8 +145,6 @@ func (s *Server) queueSeed(q db.Querier) (int64, error) {
 }
 
 func (s *Server) queueRoutes() {
-	// The queues of a timetable's groups as they stand today, for no session or weekday in
-	// particular.
 	s.adminRoute("GET /api/timetables/{id}/queues", func(w http.ResponseWriter, r *http.Request) error {
 		timetableID, ok := pathID(r, "id")
 		if !ok {
@@ -183,8 +166,8 @@ func (s *Server) queueRoutes() {
 			return err
 		}
 
-		// The queue as it stands today, not for a session: no invitations count (no session has
-		// id 0), preferred days don't matter and a cooldown ending today is over.
+		// As of today, for no session: preferred days don't matter and a cooldown ending today
+		// is over.
 		loc := clubLocation(s.db)
 		eligibility, err := loadEligibility(s.db, loc, 0, s.now().In(loc).Format(time.DateOnly), true, timetableID)
 		if err != nil {

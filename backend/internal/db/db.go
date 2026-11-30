@@ -1,9 +1,7 @@
-// Package db opens the SQLite database and provides helpers that scan query results into
-// typed values (Many, One).
+// Package db opens the SQLite database and scans query results into typed values.
 //
-// Rows are scanned into structs by column name (sqlx): each field that is read from the
-// database has a `db:"column"` tag, and every selected column must have a matching field.
-// Name computed columns with AS. Fields filled in by Go code are tagged `db:"-"`.
+// Structs are scanned by column name: every selected column needs a field with a matching
+// `db:"column"` tag (name computed columns with AS). Fields filled in by Go are `db:"-"`.
 package db
 
 import (
@@ -39,9 +37,8 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 
-	// A single connection serializes all statements, so read-modify-write handlers cannot
-	// interleave mid-statement.
-	// Never run a query on the *DB while holding a Tx from it, or it will deadlock.
+	// One connection serializes all statements. Never query the *DB while holding a Tx from
+	// it: that deadlocks.
 	sqlDB.SetMaxOpenConns(1)
 	if err := sqlDB.Ping(); err != nil {
 		sqlDB.Close()
@@ -51,9 +48,8 @@ func Open(path string) (*DB, error) {
 	return &DB{DB: sqlDB, path: path}, nil
 }
 
-// Many runs a query and scans every row into a T: a struct (by column name, see the package
-// comment) or a single-column value such as int64. It never returns a nil slice, so an empty
-// result encodes as [] rather than null.
+// Many scans every row into a T, a struct or a single-column value. It never returns nil, so
+// an empty result encodes as [].
 func Many[T any](q Querier, query string, args ...any) ([]T, error) {
 	out := []T{}
 	if err := sqlx.Select(q, &out, query, args...); err != nil {
@@ -63,8 +59,7 @@ func Many[T any](q Querier, query string, args ...any) ([]T, error) {
 	return out, nil
 }
 
-// One scans the first row of a query into a T, like Many. found is false (with a nil error)
-// if there is no row.
+// One scans the first row into a T; found is false if there is none.
 func One[T any](q Querier, query string, args ...any) (v T, found bool, err error) {
 	err = sqlx.Get(q, &v, query, args...)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -74,8 +69,8 @@ func One[T any](q Querier, query string, args ...any) (v T, found bool, err erro
 	return v, err == nil, err
 }
 
-// Get scans the first row of a query into a T, like One, but a missing row is an error
-// (sql.ErrNoRows): for queries that must return a row, such as INSERT … RETURNING.
+// Get is One for queries that must return a row, such as INSERT … RETURNING: a missing row is
+// sql.ErrNoRows.
 func Get[T any](q Querier, query string, args ...any) (v T, err error) {
 	err = sqlx.Get(q, &v, query, args...)
 	return v, err

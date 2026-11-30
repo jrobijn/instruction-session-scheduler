@@ -254,17 +254,12 @@ func (s *Server) groupRoutes() {
 			return nil
 		}
 
-		// memberBuddyGroup is the buddy group a member is in. Elsewhere are its members not in
-		// this group: they are never invited together, as buddies are only taken along from their
-		// own group's queue.
 		type memberBuddyGroup struct {
 			ID        int64   `json:"id"`
-			Name      string  `json:"name"` // the members' first names, as on the students list
-			Elsewhere []Buddy `json:"elsewhere"`
+			Name      string  `json:"name"`      // the members' first names, as on the students list
+			Elsewhere []Buddy `json:"elsewhere"` // buddies outside this group
 		}
 
-		// groupMember is a member as the group page lists them. Their place in the queue is shown
-		// per timetable (see queues.go).
 		type groupMember struct {
 			ID            int64             `db:"id" json:"id"`
 			FirstName     string            `db:"first_name" json:"first_name"`

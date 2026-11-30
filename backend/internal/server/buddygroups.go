@@ -131,9 +131,8 @@ type Buddy struct {
 	GroupName *string `db:"group_name" json:"group_name"`
 }
 
-// loadBuddyGroups loads every buddy group's non-deleted members, by buddy group id, in the
-// order they were added, with the group each is in. It is what pages show of buddy groups; the
-// scheduler uses loadBuddies.
+// loadBuddyGroups loads every buddy group's non-deleted members by buddy group id, in the
+// order they were added, for pages; the scheduler uses loadBuddies.
 func loadBuddyGroups(q db.Querier) (map[int64][]Buddy, error) {
 	type buddyRow struct {
 		BuddyGroupID int64 `db:"buddy_group_id"`
@@ -176,8 +175,7 @@ func loadBuddies(q db.Querier) (scheduling.Buddies, error) {
 		members[m.BuddyGroupID] = append(members[m.BuddyGroupID], m.StudentID)
 	}
 
-	// Map order doesn't matter: a student is in at most one group, so each student's
-	// buddies come from exactly one group, in that group's insertion order.
+	// Map order doesn't matter: a student is in at most one buddy group.
 	buddies := scheduling.Buddies{}
 	for _, group := range members {
 		for _, student := range group {

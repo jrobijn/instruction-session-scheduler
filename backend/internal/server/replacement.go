@@ -20,10 +20,10 @@ type vacatedSpot struct {
 	SessionDate  string
 	TimeslotID   int64
 	SlotID       int64
-	InvitationID int64  // the invitation that held the spot; 0 if none (seeds the random pick)
-	GroupID      *int64 // group of the invitation that held the spot, if any
-	StudentID    int64  // student who left the spot; 0 if unknown (only for the decision log)
-	Status       string // why they left; "" if unknown (only for the decision log)
+	InvitationID int64            // the invitation that held the spot; 0 if none (seeds the random pick)
+	GroupID      *int64           // group of the invitation that held the spot, if any
+	StudentID    int64            // student who left the spot; 0 if unknown (only for the decision log)
+	Status       InvitationStatus // why they left; "" if unknown (only for the decision log)
 }
 
 // String describes the spot for log lines.
@@ -36,8 +36,7 @@ func (v vacatedSpot) String() string {
 	return s
 }
 
-// random returns the random source for picking a replacement: seeded by the vacated
-// invitation and the spot, so a pick can be reproduced.
+// random is seeded by the vacated invitation and spot, so a pick can be reproduced.
 func (v vacatedSpot) random() func() float64 {
 	return mrand.New(mrand.NewPCG(uint64(v.InvitationID), uint64(v.SlotID)<<32|uint64(v.TimeslotID))).Float64
 }
@@ -76,8 +75,7 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 
 	eligibleMembers := eligibility.filterMembers(members)
 
-	// All members, not only eligible ones: invited students pull up their buddies (takesAlong),
-	// and having an invitation makes them ineligible.
+	// All members: invited students, who are ineligible, still pull up their buddies.
 	memberByID := map[int64]queue.Member{}
 	for _, m := range members {
 		memberByID[m.ID] = m
@@ -161,15 +159,13 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 
 	reason := "vacated"
 	if vacated.Status != "" {
-		reason = vacated.Status
+		reason = string(vacated.Status)
 	}
 
-	// candidate_rank and candidates_considered count within the queue the replacement was
-	// picked from (as in a generated schedule, where both are counted within the student's
-	// group). The rank is 1 unless a buddy pulled them up.
+	// Rank and count are within the queue the replacement was picked from.
 	decisionLog := encodeJSON(replacementLog{
 		candidateLog: candidateLog{
-			Trigger:              "replacement",
+			Trigger:              triggerReplacement,
 			LastTurnAt:           replacement.LastTurnAt,
 			InviteNext:           replacement.InviteNextPendingSince != nil,
 			CandidateRank:        pick.Rank,

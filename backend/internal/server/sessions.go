@@ -13,41 +13,50 @@ import (
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/httpx"
 )
 
+type SessionStatus string
+
+const (
+	SessionDraft           SessionStatus = "draft"     // no invitations
+	SessionScheduled       SessionStatus = "scheduled" // invitations planned, not sent
+	SessionInvitationsSent SessionStatus = "invitations_sent"
+	SessionCompleted       SessionStatus = "completed"
+	SessionCancelled       SessionStatus = "cancelled"
+)
+
 type Session struct {
-	ID          int64   `db:"id" json:"id"`
-	Date        string  `db:"date" json:"date"`     // YYYY-MM-DD
-	Status      string  `db:"status" json:"status"` // draft, scheduled, invitations_sent, completed or cancelled
-	TimetableID *int64  `db:"timetable_id" json:"timetable_id"`
-	Notes       *string `db:"notes" json:"notes"`
+	ID          int64         `db:"id" json:"id"`
+	Date        string        `db:"date" json:"date"` // YYYY-MM-DD
+	Status      SessionStatus `db:"status" json:"status"`
+	TimetableID *int64        `db:"timetable_id" json:"timetable_id"`
+	Notes       *string       `db:"notes" json:"notes"`
 }
 
-// getSession loads the training session with the given id, reporting whether there is one.
 func getSession(q db.Querier, id int64) (Session, bool, error) {
 	return db.One[Session](q, "SELECT id, date, status, timetable_id, notes FROM training_sessions WHERE id = ?", id)
 }
 
 // SessionInvitation is an invitation as listed on the session page.
 type SessionInvitation struct {
-	ID                     int64   `db:"id" json:"id"`
-	StudentID              int64   `db:"student_id" json:"student_id"`
-	StudentName            string  `db:"student_name" json:"student_name"`
-	StudentMembershipID    string  `db:"student_membership_id" json:"student_membership_id"`
-	InstructorID           int64   `db:"instructor_id" json:"instructor_id"`
-	InstructorName         string  `db:"instructor_name" json:"instructor_name"`
-	DisciplineName         *string `db:"discipline_name" json:"discipline_name"`
-	DisciplineAbbreviation *string `db:"discipline_abbreviation" json:"discipline_abbreviation"`
-	Status                 string  `db:"status" json:"status"` // effective status, see effectiveStatus
-	Token                  string  `db:"token" json:"token"`
-	TimeslotID             int64   `db:"timeslot_id" json:"timeslot_id"`
-	TimeslotStartTime      string  `db:"timeslot_start_time" json:"timeslot_start_time"`
-	NoShow                 int64   `db:"no_show" json:"no_show"`
-	GroupName              *string `db:"group_name" json:"group_name"`
-	GroupColor             *string `db:"group_color" json:"group_color"`
-	InvitedAt              string  `db:"invited_at" json:"-"`              // for the effective status and expiry
-	DecisionLog            *string `db:"decision_log" json:"decision_log"` // JSON, see batchLog and replacementLog
-	BuddyGroupID           *int64  `db:"buddy_group_id" json:"buddy_group_id"`
-	BuddyGroupName         *string `db:"buddy_group_name" json:"buddy_group_name"` // members' first names
-	SessionDate            string  `db:"session_date" json:"-"`                    // for the effective status and expiry
+	ID                     int64            `db:"id" json:"id"`
+	StudentID              int64            `db:"student_id" json:"student_id"`
+	StudentName            string           `db:"student_name" json:"student_name"`
+	StudentMembershipID    string           `db:"student_membership_id" json:"student_membership_id"`
+	InstructorID           int64            `db:"instructor_id" json:"instructor_id"`
+	InstructorName         string           `db:"instructor_name" json:"instructor_name"`
+	DisciplineName         *string          `db:"discipline_name" json:"discipline_name"`
+	DisciplineAbbreviation *string          `db:"discipline_abbreviation" json:"discipline_abbreviation"`
+	Status                 InvitationStatus `db:"status" json:"status"` // effective status, see effectiveStatus
+	Token                  string           `db:"token" json:"token"`
+	TimeslotID             int64            `db:"timeslot_id" json:"timeslot_id"`
+	TimeslotStartTime      string           `db:"timeslot_start_time" json:"timeslot_start_time"`
+	NoShow                 int64            `db:"no_show" json:"no_show"`
+	GroupName              *string          `db:"group_name" json:"group_name"`
+	GroupColor             *string          `db:"group_color" json:"group_color"`
+	InvitedAt              string           `db:"invited_at" json:"-"`              // for the effective status and expiry
+	DecisionLog            *string          `db:"decision_log" json:"decision_log"` // JSON, see batchLog and replacementLog
+	BuddyGroupID           *int64           `db:"buddy_group_id" json:"buddy_group_id"`
+	BuddyGroupName         *string          `db:"buddy_group_name" json:"buddy_group_name"` // members' first names
+	SessionDate            string           `db:"session_date" json:"-"`                    // for the effective status and expiry
 
 	// Computed in GET /api/sessions/{id}.
 	ExpiresAt *time.Time `db:"-" json:"expires_at"` // only while the invitation is open
@@ -164,16 +173,14 @@ func (s *Server) sessionRoutes() {
 			return err
 		}
 
-		// The effective status and expiry deadline depend on the club's time zone and the
-		// current time, so they are computed here rather than in SQL.
+		// Computed in Go: they depend on the club's time zone and the current time.
 		minutes, loc, now := expiryMinutes(s.db), clubLocation(s.db), s.now()
 		for i := range detail.Invitations {
 			inv := &detail.Invitations[i]
 			timing := invitationTiming{Status: inv.Status, InvitedAt: inv.InvitedAt, SessionDate: inv.SessionDate, StartTime: inv.TimeslotStartTime}
 			inv.Status = effectiveStatus(timing, minutes, loc, now)
 
-			// Like GET /api/invitations/{token}: a deadline only while the invitation is still open.
-			if inv.Status == "invited" {
+			if inv.Status == InvitationInvited {
 				if d, ok := invitationDeadline(inv.InvitedAt, inv.SessionDate, inv.TimeslotStartTime, minutes, loc); ok {
 					d = d.UTC()
 					inv.ExpiresAt = &d
@@ -321,7 +328,7 @@ func (s *Server) sessionRoutes() {
 
 		cur, next := session.TimetableID, in.TimetableID
 		changed := (cur == nil) != (next == nil) || (cur != nil && *cur != *next)
-		if changed && (session.Status == "invitations_sent" || session.Status == "completed") {
+		if changed && (session.Status == SessionInvitationsSent || session.Status == SessionCompleted) {
 			httpx.Error(w, http.StatusBadRequest, "Cannot change timetable after invitations have been sent")
 			return nil
 		}
@@ -339,7 +346,7 @@ func (s *Server) sessionRoutes() {
 
 		var row Session
 		err = s.db.InTx(func(tx *sqlx.Tx) error {
-			if changed && session.Status == "scheduled" {
+			if changed && session.Status == SessionScheduled {
 				// Changing the timetable clears the schedule.
 				if _, err := tx.Exec("DELETE FROM invitations WHERE session_id = ?", id); err != nil {
 					return err
@@ -380,9 +387,8 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		// Invitations cascade away with the session, without emails, timers or history, so
-		// only drafts (which have none) may be deleted; other sessions must be cancelled.
-		if session.Status != "draft" {
+		// Invitations cascade away without emails or timers, so only drafts may be deleted.
+		if session.Status != SessionDraft {
 			httpx.Error(w, http.StatusBadRequest, "Only draft sessions can be deleted")
 			return nil
 		}
@@ -427,7 +433,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status == "completed" {
+		if session.Status == SessionCompleted {
 			httpx.Error(w, http.StatusBadRequest, "Cannot modify a completed session")
 			return nil
 		}
@@ -476,7 +482,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status == "completed" {
+		if session.Status == SessionCompleted {
 			httpx.Error(w, http.StatusBadRequest, "Cannot modify a completed session")
 			return nil
 		}
@@ -541,7 +547,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status == "completed" {
+		if session.Status == SessionCompleted {
 			httpx.Error(w, http.StatusBadRequest, "Cannot modify a completed session")
 			return nil
 		}
@@ -674,15 +680,15 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status == "completed" {
+		if session.Status == SessionCompleted {
 			httpx.Error(w, http.StatusBadRequest, "Session already completed")
 			return nil
 		}
 
 		type noShowState struct {
-			ID     int64  `db:"id"`
-			Status string `db:"status"`
-			NoShow int64  `db:"no_show"`
+			ID     int64            `db:"id"`
+			Status InvitationStatus `db:"status"`
+			NoShow int64            `db:"no_show"`
 		}
 
 		invID, ok := pathID(r, "invitationId")
@@ -700,7 +706,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if inv.Status != "confirmed" {
+		if inv.Status != InvitationConfirmed {
 			httpx.Error(w, http.StatusBadRequest, "Only confirmed invitations can be toggled")
 			return nil
 		}
@@ -735,7 +741,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status == "completed" {
+		if session.Status == SessionCompleted {
 			httpx.Error(w, http.StatusBadRequest, "Session already completed")
 			return nil
 		}
@@ -744,7 +750,7 @@ func (s *Server) sessionRoutes() {
 			return err
 		}
 
-		s.hub.Broadcast(sessionChannel(id), "session_updated", map[string]any{"status": "completed"})
+		s.hub.Broadcast(sessionChannel(id), "session_updated", map[string]any{"status": SessionCompleted})
 		httpx.Success(w)
 		return nil
 	})
@@ -808,7 +814,7 @@ func (s *Server) sessionRoutes() {
 		}
 
 		status := session.Status
-		if status != "draft" && status != "scheduled" && status != "invitations_sent" {
+		if status != SessionDraft && status != SessionScheduled && status != SessionInvitationsSent {
 			httpx.Error(w, http.StatusBadRequest, "Can only add students before session is completed")
 			return nil
 		}
@@ -876,9 +882,9 @@ func (s *Server) sessionRoutes() {
 			}
 
 			switch status {
-			case "draft":
+			case SessionDraft:
 				_, err = t.q.Exec("UPDATE training_sessions SET status = 'scheduled' WHERE id = ?", id)
-			case "invitations_sent":
+			case SessionInvitationsSent:
 				// After invitations went out, a manually added student is invited right away.
 				err = t.sendInvitation(newID)
 			}
@@ -911,7 +917,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status != "draft" && session.Status != "scheduled" {
+		if session.Status != SessionDraft && session.Status != SessionScheduled {
 			httpx.Error(w, http.StatusBadRequest, "Can only remove students before invitations are sent")
 			return nil
 		}
@@ -967,7 +973,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status == "completed" {
+		if session.Status == SessionCompleted {
 			httpx.Error(w, http.StatusBadRequest, "Session already completed")
 			return nil
 		}
@@ -978,7 +984,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		st, found, err := db.One[string](s.db, "SELECT status FROM invitations WHERE id = ? AND session_id = ?", invID, id)
+		st, found, err := db.One[InvitationStatus](s.db, "SELECT status FROM invitations WHERE id = ? AND session_id = ?", invID, id)
 		if err != nil {
 			return err
 		}
@@ -987,8 +993,8 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if st != "scheduled" && st != "sending" && st != "invited" && st != "email_failed" && st != "confirmed" {
-			httpx.Error(w, http.StatusBadRequest, "Cannot withdraw — invitation is already "+st)
+		if st != InvitationScheduled && st != InvitationSending && st != InvitationInvited && st != InvitationEmailFailed && st != InvitationConfirmed {
+			httpx.Error(w, http.StatusBadRequest, "Cannot withdraw — invitation is already "+string(st))
 			return nil
 		}
 
@@ -997,10 +1003,10 @@ func (s *Server) sessionRoutes() {
 		}
 
 		// A scheduled invitation was deleted, and the session may be back to draft.
-		if st == "scheduled" {
+		if st == InvitationScheduled {
 			s.broadcastSessionReload(id)
 		} else {
-			s.broadcastSessionInvitation(id, invID, map[string]any{"status": "withdrawn"})
+			s.broadcastSessionInvitation(id, invID, map[string]any{"status": InvitationWithdrawn})
 		}
 		s.broadcastSessionCounts(id)
 		httpx.Success(w)
@@ -1023,7 +1029,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status != "invitations_sent" {
+		if session.Status != SessionInvitationsSent {
 			httpx.Error(w, http.StatusBadRequest, "Invitation emails can only be resent while the session's invitations are out")
 			return nil
 		}
@@ -1043,7 +1049,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if inv.Status != "email_failed" {
+		if inv.Status != InvitationEmailFailed {
 			httpx.Error(w, http.StatusBadRequest, "Only invitations whose email failed can be resent")
 			return nil
 		}
@@ -1080,7 +1086,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status != "invitations_sent" {
+		if session.Status != SessionInvitationsSent {
 			httpx.Error(w, http.StatusBadRequest, "Invitation emails can only be resent while the session's invitations are out")
 			return nil
 		}
@@ -1144,7 +1150,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status != "invitations_sent" {
+		if session.Status != SessionInvitationsSent {
 			httpx.Error(w, http.StatusBadRequest, "Auto-scheduling is only available after invitations are sent")
 			return nil
 		}
@@ -1227,17 +1233,17 @@ func (s *Server) sessionRoutes() {
 		}
 
 		switch session.Status {
-		case "completed":
+		case SessionCompleted:
 			httpx.Error(w, http.StatusBadRequest, "Cannot cancel a completed session")
 			return nil
-		case "cancelled":
+		case SessionCancelled:
 			httpx.Error(w, http.StatusBadRequest, "Session is already cancelled")
 			return nil
 		}
 
 		open, err := db.Many[struct {
-			ID     int64  `db:"id"`
-			Status string `db:"status"`
+			ID     int64            `db:"id"`
+			Status InvitationStatus `db:"status"`
 		}](s.db, "SELECT id, status FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", id)
 		if err != nil {
 			return err
@@ -1250,7 +1256,7 @@ func (s *Server) sessionRoutes() {
 					return err
 				}
 
-				if inv.Status == "sending" || inv.Status == "invited" || inv.Status == "confirmed" {
+				if inv.Status == InvitationSending || inv.Status == InvitationInvited || inv.Status == InvitationConfirmed {
 					cancelled++
 				}
 			}
@@ -1284,7 +1290,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if session.Status != "cancelled" {
+		if session.Status != SessionCancelled {
 			httpx.Error(w, http.StatusBadRequest, "Only cancelled sessions can be reactivated")
 			return nil
 		}
@@ -1301,21 +1307,19 @@ func (s *Server) sessionRoutes() {
 			return err
 		}
 
-		httpx.OK(w, map[string]any{"success": true, "new_status": "draft"})
+		httpx.OK(w, map[string]any{"success": true, "new_status": SessionDraft})
 		s.broadcastSessionReload(id)
 		s.broadcastSessionCounts(id)
 		return nil
 	})
 }
 
-// removeSlot takes an instructor's slot out of a session: active invitations on it are
-// withdrawn (see withdrawInvitation), and older ones stay linked to it as history. It returns
-// the number of withdrawn invitations whose students are told: now, or once their invitation
-// email has gone out.
+// removeSlot takes an instructor's slot out of a session, withdrawing its active invitations.
+// It returns how many withdrawn students are (or will be) told.
 func (t *txn) removeSlot(sessionID int64, slotID int64) (int, error) {
 	active, err := db.Many[struct {
-		ID     int64  `db:"id"`
-		Status string `db:"status"`
+		ID     int64            `db:"id"`
+		Status InvitationStatus `db:"status"`
 	}](t.q, "SELECT id, status FROM invitations WHERE slot_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", slotID)
 	if err != nil {
 		return 0, err
@@ -1327,7 +1331,7 @@ func (t *txn) removeSlot(sessionID int64, slotID int64) (int, error) {
 			return 0, err
 		}
 
-		if inv.Status == "sending" || inv.Status == "invited" || inv.Status == "confirmed" {
+		if inv.Status == InvitationSending || inv.Status == InvitationInvited || inv.Status == InvitationConfirmed {
 			cancelled++
 		}
 	}
@@ -1371,8 +1375,8 @@ func (s *Server) broadcastSessionCounts(sessionID int64) {
 	})
 }
 
-// broadcastSessionInvitation pushes a partial invitation update to the admin session channel.
-// fields holds the changed columns; the invitation id is added here.
+// broadcastSessionInvitation pushes the changed fields of an invitation to the admin session
+// channel.
 func (s *Server) broadcastSessionInvitation(sessionID, invID int64, fields map[string]any) {
 	fields["id"] = invID
 	s.hub.Broadcast(sessionChannel(sessionID), "invitation_updated", fields)
@@ -1383,8 +1387,8 @@ func (s *Server) broadcastSessionReload(sessionID int64) {
 	s.hub.Broadcast(sessionChannel(sessionID), "reload", map[string]any{})
 }
 
-// sessionFull reports whether every instructor x timeslot spot of the session is confirmed.
-// A session without a timetable has no timeslots, so it is never full.
+// sessionFull reports whether every instructor x timeslot spot of the session is confirmed;
+// never for a session without a timetable.
 func (s *Server) sessionFull(sessionID int64) (bool, error) {
 	full, _, err := db.One[bool](s.db, `
 		SELECT total > 0 AND confirmed >= total FROM (

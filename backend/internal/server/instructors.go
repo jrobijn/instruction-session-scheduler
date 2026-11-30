@@ -15,8 +15,7 @@ type Instructor struct {
 	Active    int64  `db:"active" json:"active"`
 }
 
-// getInstructor loads the (non-deleted) instructor with the given id, reporting whether there
-// is one.
+// getInstructor loads a non-deleted instructor.
 func (s *Server) getInstructor(id int64) (Instructor, bool, error) {
 	return db.One[Instructor](s.db, `
 		SELECT id, first_name, last_name, email, active FROM instructors
@@ -148,8 +147,7 @@ func (s *Server) instructorRoutes() {
 			return nil
 		}
 
-		// The instructor leaves every session that hasn't taken place, as if removed from each
-		// one; completed sessions are history and stay as they are.
+		// Remove the instructor from every session not yet completed.
 		type openSlot struct {
 			SessionID int64 `db:"session_id"`
 			SlotID    int64 `db:"slot_id"`

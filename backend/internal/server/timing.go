@@ -86,34 +86,34 @@ func invitationDeadline(invitedAt, sessionDate, startTime string, minutes float6
 
 // invitationTiming is the subset of an invitation row the timing functions read.
 type invitationTiming struct {
-	Status      string `db:"status"`
-	InvitedAt   string `db:"invited_at"`
-	SessionDate string `db:"session_date"`
-	StartTime   string `db:"start_time"`
+	Status      InvitationStatus `db:"status"`
+	InvitedAt   string           `db:"invited_at"`
+	SessionDate string           `db:"session_date"`
+	StartTime   string           `db:"start_time"`
 }
 
 // effectiveStatus is the status as it should be shown, even if the expiry timer has not fired
 // yet. A sending invitation has no expiry period yet, but its slot can start.
-func effectiveStatus(inv invitationTiming, minutes float64, loc *time.Location, now time.Time) string {
-	if inv.Status != "invited" && inv.Status != "sending" {
+func effectiveStatus(inv invitationTiming, minutes float64, loc *time.Location, now time.Time) InvitationStatus {
+	if inv.Status != InvitationInvited && inv.Status != InvitationSending {
 		return inv.Status
 	}
 
 	if start, ok := slotStart(inv.SessionDate, inv.StartTime, loc); ok && !now.Before(start) {
-		return "invalidated"
+		return InvitationInvalidated
 	}
 
-	if inv.Status == "sending" {
+	if inv.Status == InvitationSending {
 		return inv.Status
 	}
 
 	if minutes > 0 && inv.InvitedAt != "" {
 		if exp, ok := computeExpiresAt(inv.InvitedAt, minutes); ok && now.After(exp) {
-			return "expired"
+			return InvitationExpired
 		}
 	}
 
-	return "invited"
+	return InvitationInvited
 }
 
 // dayOfWeek mirrors new Date(date + 'T00:00:00').getDay().

@@ -12,11 +12,8 @@ import (
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/scheduling"
 )
 
-// POST /api/sessions/:id/generate-schedule and GET /api/sessions/:id/schedule-preview. Who is
-// invited where is decided by scheduling.Generate; planSchedule loads its input and assigns
-// instructor spots. Generating writes the plan as invitations; previewing shows each group's
-// queue for the session with who the plan invites, and writes nothing, so it shows exactly
-// what generating would do at that moment.
+// Schedule generation and its preview. Both run planSchedule; generating commits the plan,
+// previewing rolls it back.
 
 // ScheduledInvitation is an invitation created by generating a schedule.
 type ScheduledInvitation struct {
@@ -36,10 +33,7 @@ type schedulePlan struct {
 	manual      int // manually-added invitations, which are kept
 	invitations []plannedInvitation
 
-	// members are all students in a group, in the session's queue order; eligibility decided
-	// which of them could be invited; quotas are the timetable's groups with their slots;
-	// skipped the students up for a spot who could not be placed (see scheduling.Result).
-	members     []queue.Member
+	members     []queue.Member // all students in a group, in the session's queue order
 	eligibility *sessionEligibility
 	quotas      []scheduling.Group
 	skipped     []queue.Member
@@ -53,12 +47,11 @@ type plannedInvitation struct {
 	log       batchLog
 }
 
-// planSchedule plans the schedule of session. Unless the session can't be scheduled, it first
-// deletes the session's auto-generated invitations, as regenerating replaces them: the caller
-// commits tx to keep the plan, or rolls it back to only look at it. problem is a message for a
-// 400 when the session can't be scheduled; then nothing has been changed.
+// planSchedule plans the schedule of session, deleting its auto-generated invitations in tx
+// first; the caller commits or rolls back. problem is a 400 message if the session can't be
+// scheduled; then nothing has changed.
 func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem string, err error) {
-	if session.Status != "draft" && session.Status != "scheduled" {
+	if session.Status != SessionDraft && session.Status != SessionScheduled {
 		return plan, "A schedule can only be generated before invitations are sent", nil
 	}
 
@@ -135,8 +128,7 @@ func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem stri
 		return plan, "", err
 	}
 
-	// Free instructor slots per timeslot, in instructor order. Every timeslot has one spot per
-	// instructor; spots of manual invitations are taken.
+	// Free instructor spots per timeslot, in instructor order.
 	type spotKey struct{ timeslotID, slotID int64 }
 	taken := map[spotKey]bool{}
 	for _, mi := range manual {
@@ -229,7 +221,7 @@ func planSchedule(tx *sqlx.Tx, session Session) (plan schedulePlan, problem stri
 			slotID:    slotID,
 			log: batchLog{
 				candidateLog: candidateLog{
-					Trigger:              "batch_schedule",
+					Trigger:              triggerBatchSchedule,
 					LastTurnAt:           st.LastTurnAt,
 					InviteNext:           st.InviteNextPendingSince != nil,
 					CandidateRank:        p.Rank,
@@ -266,8 +258,7 @@ func (s *Server) handleGenerateSchedule(w http.ResponseWriter, r *http.Request) 
 		return nil
 	}
 
-	// From here on everything runs in one transaction, so a failed regeneration leaves the
-	// current schedule in place. No queries on s.db until it is committed (see db.Open).
+	// One transaction, so a failed regeneration leaves the current schedule; no s.db until commit.
 	tx, err := s.db.Beginx()
 	if err != nil {
 		return err
@@ -350,33 +341,28 @@ func (s *Server) handleSchedulePreview(w http.ResponseWriter, r *http.Request) e
 		return nil
 	}
 
-	// The queues as the plan saw them, as the timetable's queues show them.
 	groups, timeslots, err := loadQueues(tx, plan.eligibility, plan.members, *session.TimetableID)
 	if err != nil {
 		return err
 	}
 
-	// studentSchedule is what generating the schedule would do with a student in the queue.
-	// Outcome is "invited", at StartTime (Overflow when that is with a spot left over beyond the
-	// group quotas), or "skipped": up for a spot, but none of the timeslots they allow had room.
+	type outcome string
+	const (
+		invited outcome = "invited"
+		skipped outcome = "skipped" // no allowed timeslot had room
+	)
+
 	type studentSchedule struct {
-		Outcome   string `json:"outcome"`
-		StartTime string `json:"start_time,omitempty"`
-		Overflow  bool   `json:"overflow"`
+		Outcome   outcome `json:"outcome"`
+		StartTime string  `json:"start_time,omitempty"`
+		Overflow  bool    `json:"overflow"`
 	}
 
-	// schedulePreview is what generating a session's schedule would do with the queues it plans
-	// from: what only a session (its instructors and date) can tell, beyond the queues themselves.
 	type schedulePreview struct {
-		TotalSlots      int `json:"total_slots"`
-		StudentsInvited int `json:"students_invited"` // including the manually-added ones, which are kept
-
-		// Slots is each timetable group's quota of the spots, by group id.
-		Slots map[int64]int `json:"slots"`
-
-		// Students is what happens to each student who would be invited or was skipped, by student
-		// id. Students in the queue who aren't listed don't get a spot.
-		Students map[int64]studentSchedule `json:"students"`
+		TotalSlots      int                       `json:"total_slots"`
+		StudentsInvited int                       `json:"students_invited"` // including manual ones
+		Slots           map[int64]int             `json:"slots"`            // quota by group id
+		Students        map[int64]studentSchedule `json:"students"`         // students not listed get no spot
 	}
 
 	preview := schedulePreview{
@@ -390,11 +376,11 @@ func (s *Server) handleSchedulePreview(w http.ResponseWriter, r *http.Request) e
 	}
 
 	for _, pi := range plan.invitations {
-		preview.Students[pi.placement.Member.ID] = studentSchedule{Outcome: "invited", StartTime: pi.timeslot.StartTime, Overflow: pi.placement.Overflow}
+		preview.Students[pi.placement.Member.ID] = studentSchedule{Outcome: invited, StartTime: pi.timeslot.StartTime, Overflow: pi.placement.Overflow}
 	}
 
 	for _, m := range plan.skipped {
-		preview.Students[m.ID] = studentSchedule{Outcome: "skipped"}
+		preview.Students[m.ID] = studentSchedule{Outcome: skipped}
 	}
 
 	httpx.OK(w, map[string]any{

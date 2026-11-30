@@ -12,10 +12,8 @@ type selection struct {
 	pulledUpBy *queue.Member // the buddy whose selection pulled them up, if any
 }
 
-// selectWithBuddies takes the first slots students of a group's queue (list). Right after
-// each student it takes that student's buddies in the same queue whom takesAlong allows, ahead
-// of their turn, while slots last. Students taken as buddies don't pull up buddies of their
-// own. rest is the rest of the queue, in order.
+// selectWithBuddies takes the first slots students of a group's queue, each followed by the
+// buddies takesAlong allows. Pulled-up buddies don't pull up their own. rest keeps queue order.
 func selectWithBuddies(list []queue.Member, slots int, buddies Buddies, takesAlong func(studentID, buddyID int64) bool) (selected []selection, rest []queue.Member) {
 	taken := map[int64]bool{}
 	take := func(st queue.Member, pulledUpBy *queue.Member) {

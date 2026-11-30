@@ -10,15 +10,21 @@ import (
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/scheduling"
 )
 
+type TimetableStatus string
+
+const (
+	TimetableDraft TimetableStatus = "draft" // editable, not usable by sessions
+	TimetableSaved TimetableStatus = "saved"
+)
+
 type Timetable struct {
-	ID        int64  `db:"id" json:"id"`
-	Name      string `db:"name" json:"name"`
-	Status    string `db:"status" json:"status"` // draft or saved
-	IsDefault int64  `db:"is_default" json:"is_default"`
-	Active    int64  `db:"active" json:"active"`
+	ID        int64           `db:"id" json:"id"`
+	Name      string          `db:"name" json:"name"`
+	Status    TimetableStatus `db:"status" json:"status"`
+	IsDefault int64           `db:"is_default" json:"is_default"`
+	Active    int64           `db:"active" json:"active"`
 }
 
-// getTimetable loads the timetable with the given id, reporting whether there is one.
 func (s *Server) getTimetable(id int64) (Timetable, bool, error) {
 	return db.One[Timetable](s.db, "SELECT id, name, status, is_default, active FROM timetables WHERE id = ?", id)
 }
@@ -181,7 +187,7 @@ func (s *Server) timetableRoutes() {
 		}
 
 		if in.Name != nil {
-			if t.Status != "draft" {
+			if t.Status != TimetableDraft {
 				httpx.Error(w, http.StatusBadRequest, "Cannot edit a saved timetable")
 				return nil
 			}
@@ -211,7 +217,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		if t.Status != "draft" {
+		if t.Status != TimetableDraft {
 			httpx.Error(w, http.StatusBadRequest, "Timetable is already saved")
 			return nil
 		}
@@ -275,7 +281,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		if t.Status != "saved" {
+		if t.Status != TimetableSaved {
 			httpx.Error(w, http.StatusBadRequest, "Only saved timetables can be set as default")
 			return nil
 		}
@@ -425,7 +431,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		if t.Status != "draft" {
+		if t.Status != TimetableDraft {
 			httpx.Error(w, http.StatusBadRequest, "Cannot modify groups of a saved timetable")
 			return nil
 		}
@@ -540,7 +546,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		if t.Status != "draft" {
+		if t.Status != TimetableDraft {
 			httpx.Error(w, http.StatusBadRequest, "Cannot modify timeslots of a saved timetable")
 			return nil
 		}
@@ -574,7 +580,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		if t.Status != "draft" {
+		if t.Status != TimetableDraft {
 			httpx.Error(w, http.StatusBadRequest, "Cannot modify timeslots of a saved timetable")
 			return nil
 		}

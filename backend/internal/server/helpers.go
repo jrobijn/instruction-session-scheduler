@@ -13,13 +13,11 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// decode reads a JSON request body of at most 1 MiB into a T (usually a struct with json
-// tags). If the body is missing, malformed, too large or a field has the wrong type it returns
-// an "Invalid JSON body" error meant for the client, as a 400. Unknown fields are ignored.
+// decode reads a JSON request body of at most 1 MiB into a T. Any failure returns an error
+// meant for the client as a 400.
 //
-// Conventions for request structs: required values are plain types, validated with
-// == "" / == 0; values that may be left out of a partial update are pointers, which bind as
-// NULL so `col = COALESCE(?, col)` keeps the stored value.
+// In request structs, optional fields of a partial update are pointers: nil binds as NULL, so
+// `col = COALESCE(?, col)` keeps the stored value.
 func decode[T any](r *http.Request) (T, error) {
 	var v T
 	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(&v); err != nil {
@@ -29,10 +27,8 @@ func decode[T any](r *http.Request) (T, error) {
 	return v, nil
 }
 
-// isUniqueErr reports whether err is a UNIQUE (or PRIMARY KEY) violation of exactly the
-// constraint over columns, given as "table.column" in declaration order, e.g.
-// isUniqueErr(err, "disciplines.name"). Violations of any other constraint return false,
-// so they surface as internal errors rather than a misleading conflict message.
+// isUniqueErr reports whether err violates exactly the UNIQUE or PRIMARY KEY constraint over
+// columns, as "table.column" in declaration order. Other violations stay internal errors.
 func isUniqueErr(err error, columns ...string) bool {
 	var se *sqlite.Error
 	if !errors.As(err, &se) {
@@ -53,9 +49,8 @@ func isUniqueErr(err error, columns ...string) bool {
 	return failed == strings.Join(columns, ", ")
 }
 
-// pathID parses the integer path parameter name, reporting whether it is one. A value that
-// isn't an integer can't match any row, so callers answer it with the same 404 as an id
-// that doesn't exist.
+// pathID parses an integer path parameter. Callers answer a non-integer with the same 404 as
+// an unknown id.
 func pathID(r *http.Request, name string) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue(name), 10, 64)
 	return id, err == nil

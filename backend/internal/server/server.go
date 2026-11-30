@@ -25,21 +25,14 @@ type Server struct {
 	mailer *email.Mailer
 	mux    *http.ServeMux
 
-	// now is the clock for invitation timing and "today"; tests pin it with pinClock.
-	now func() time.Time
+	now func() time.Time // tests pin it with pinClock
 
-	// mu serializes request handlers and timer callbacks. Handlers do multi-statement
-	// read-modify-write sequences (capacity checks, invitation state transitions) without
-	// transactions, and timers race with handlers on the same rows; holding mu for the whole
-	// handler makes each one atomic. SSE streams do not hold it. It also guards timers.
-	mu sync.Mutex
+	// mu serializes request handlers (except SSE streams) and timer callbacks, making each
+	// read-modify-write sequence atomic without transactions. It also guards timers.
+	mu     sync.Mutex
+	timers map[int64]*time.Timer // expiry timer per invited invitation
 
-	// timers holds one expiry timer per invited invitation.
-	timers map[int64]*time.Timer
-
-	// onExpirySettingsChanged is called after invitation_expiry_minutes or timezone changes,
-	// so expiry timers can be rescheduled.
-	onExpirySettingsChanged func()
+	onExpirySettingsChanged func() // reschedules expiry timers
 }
 
 func New(cfg config.Config, database *db.DB, hub *sse.Hub, mailer *email.Mailer) *Server {
@@ -139,10 +132,9 @@ func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// handlerFunc is an http.HandlerFunc that may return an error. Handlers write every
-// response themselves, client errors included (httpx.Error, then return nil); a returned
-// error is always unexpected and becomes a 500. A handler that returns an error must not
-// have written a response.
+// handlerFunc is an http.HandlerFunc that may return an error, which becomes a 500. Handlers
+// write client errors themselves (httpx.Error, then return nil) and write nothing before
+// returning an error.
 type handlerFunc func(w http.ResponseWriter, r *http.Request) error
 
 func (s *Server) wrap(fn handlerFunc) http.HandlerFunc {

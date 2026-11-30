@@ -95,7 +95,6 @@ func newTestEnv(t *testing.T) *testEnv {
 	return e
 }
 
-// sentMail returns the emails sent so far.
 func (e *testEnv) sentMail() []sentEmail {
 	e.mailMu.Lock()
 	defer e.mailMu.Unlock()
@@ -103,8 +102,7 @@ func (e *testEnv) sentMail() []sentEmail {
 	return append([]sentEmail(nil), e.mail...)
 }
 
-// failMailTo makes emails to addr fail to send (fail false: succeed again). Failed emails are
-// not recorded.
+// failMailTo makes emails to addr fail (or succeed again); failed emails are not recorded.
 func (e *testEnv) failMailTo(addr string, fail bool) {
 	e.mailMu.Lock()
 	defer e.mailMu.Unlock()
@@ -116,7 +114,6 @@ func (e *testEnv) failMailTo(addr string, fail bool) {
 	e.failMail[addr] = fail
 }
 
-// mailTo returns the emails sent to an address.
 func (e *testEnv) mailTo(addr string) []sentEmail {
 	var out []sentEmail
 	for _, m := range e.sentMail() {
@@ -174,8 +171,7 @@ func (e *testEnv) request(method, path string, body any, withAuth bool) *respons
 	rec := httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)
 
-	// Emails are sent, and their outcome recorded, in the background: wait so tests see the
-	// state the request leads to.
+	// Emails and their outcomes are handled in the background.
 	e.srv.mailer.Wait()
 	return &response{t: e.t, Code: rec.Code, Body: rec.Body.Bytes(), rec: rec}
 }
@@ -229,8 +225,7 @@ func (r *response) wantError(status int, msg string) {
 	}
 }
 
-// rejected is an admin request that must fail with an error response before changing
-// anything, so many can run against one testEnv.
+// rejected is an admin request that must fail before changing anything.
 type rejected struct {
 	method, path string
 	body         any
@@ -238,18 +233,15 @@ type rejected struct {
 	msg          string
 }
 
-// notFound is a request whose path names no row (or isn't an integer); body, if given, is
-// valid so the 404 isn't preempted by body validation.
+// notFound is a request whose path names no row; body, if given, must be valid.
 func notFound(method, path string, body any, msg string) rejected {
 	return rejected{method, path, body, http.StatusNotFound, msg}
 }
 
-// badJSON is a request with a malformed JSON body.
 func badJSON(method, path string) rejected {
 	return rejected{method, path, "{", http.StatusBadRequest, "Invalid JSON body"}
 }
 
-// wantRejected sends each request and checks its error response.
 func (e *testEnv) wantRejected(cases ...rejected) {
 	e.t.Helper()
 	for _, c := range cases {
@@ -266,7 +258,6 @@ func (e *testEnv) wantRejected(cases ...rejected) {
 
 // --- database ---------------------------------------------------------------------------
 
-// exec runs a statement.
 func (e *testEnv) exec(query string, args ...any) {
 	e.t.Helper()
 	if _, err := e.db.Exec(query, args...); err != nil {
@@ -274,7 +265,6 @@ func (e *testEnv) exec(query string, args ...any) {
 	}
 }
 
-// insert runs an INSERT ... RETURNING id and returns the id.
 func (e *testEnv) insert(query string, args ...any) int64 {
 	e.t.Helper()
 	var id int64
@@ -330,7 +320,6 @@ func (e *testEnv) rows(query string, args ...any) []map[string]any {
 	return out
 }
 
-// row returns the first row of rows, or nil if there is none.
 func (e *testEnv) row(query string, args ...any) map[string]any {
 	e.t.Helper()
 	if rows := e.rows(query, args...); len(rows) > 0 {
@@ -446,7 +435,7 @@ func (e *testEnv) session(date string, timetableID int64) int64 {
 	return e.insert("INSERT INTO training_sessions (date, day_of_week, timetable_id) VALUES (?, ?, ?) RETURNING id", date, dow, tt)
 }
 
-// assign adds an instructor to a session and returns the slot id.
+// assign returns the slot id.
 func (e *testEnv) assign(sessionID, instructorID int64) int64 {
 	e.t.Helper()
 	return e.insert("INSERT INTO session_slots (session_id, instructor_id) VALUES (?, ?) RETURNING id", sessionID, instructorID)

@@ -261,8 +261,7 @@ func TestStudentPreferredTimeslots(t *testing.T) {
 	}
 }
 
-// "All timeslots" is decided by the valid ids sent, not by how many ids were sent: invalid,
-// foreign and duplicate ids must not make a partial selection look complete.
+// Invalid, foreign and duplicate ids must not make a partial selection look complete.
 func TestStudentPreferredTimeslotsIgnoresInvalidIDsWhenCounting(t *testing.T) {
 	e := newTestEnv(t)
 	s := e.student("Ann", e.group("Juniors"))

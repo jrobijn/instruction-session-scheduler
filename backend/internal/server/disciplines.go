@@ -15,7 +15,6 @@ type Discipline struct {
 	Active       int64  `db:"active" json:"active"`
 }
 
-// getDiscipline loads the discipline with the given id, reporting whether there is one.
 func (s *Server) getDiscipline(id int64) (Discipline, bool, error) {
 	return db.One[Discipline](s.db, "SELECT id, name, abbreviation, active FROM disciplines WHERE id = ?", id)
 }

@@ -296,8 +296,7 @@ func TestGenerateScheduleEligibility(t *testing.T) {
 	coolingUntilAfternoon := f.student("CooldownEndsThatDay", g)
 	f.exec("UPDATE students SET cooldown_until = '2030-01-07 15:30:00' WHERE id = ?", coolingUntilAfternoon)
 
-	// Cooldowns are stored in UTC but end on a club-timezone day: 23:30 UTC on the session date
-	// is 00:30 the next day in Europe/Amsterdam (the default timezone), so not over yet.
+	// 23:30 UTC on the session date is 00:30 the next day in Europe/Amsterdam: not over yet.
 	coolingPastMidnight := f.student("CooldownEndsAfterMidnightLocally", g)
 	f.exec("UPDATE students SET cooldown_until = '2030-01-07 23:30:00' WHERE id = ?", coolingPastMidnight)
 
@@ -621,8 +620,7 @@ func previewQueue(t *testing.T, res map[string]any, group string) []string {
 	return nil
 }
 
-// scheduled returns what a preview says generating would do with the student of a queue entry:
-// nil if they don't get a spot, or if res is not a preview (the timetable's queues).
+// scheduled returns a queue entry's outcome in a preview; nil if none or res isn't a preview.
 func scheduled(res map[string]any, e map[string]any) map[string]any {
 	schedule, _ := res["schedule"].(map[string]any)
 	students, _ := schedule["students"].(map[string]any)

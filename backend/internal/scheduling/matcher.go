@@ -54,8 +54,7 @@ func (m *matcher) allowedTimeslots(sid int64) []int {
 	return a
 }
 
-// restricted reports whether the student may not take every timeslot. (Preferring all of
-// them is no restriction.)
+// restricted reports whether the student may not take every timeslot.
 func (m *matcher) restricted(sid int64) bool {
 	return len(m.allowedTimeslots(sid)) < len(m.timeslots)
 }
@@ -66,13 +65,9 @@ func (m *matcher) place(sid int64) bool {
 	return m.tryPlace(sid, m.allowedTimeslots(sid), map[int]bool{}, false)
 }
 
-// placeNearBuddy puts the student in an allowed timeslot as close to timeslot ti (a placed
-// buddy's) as possible. It reports false if there is no room for them, even after moving
-// others.
-//
-// The closest timeslot wins even when it is full, if students without buddies can move to make
-// room: that keeps buddies together, where taking free room further away would split them.
-// Students with buddies are only moved when the student fits nowhere otherwise.
+// placeNearBuddy puts the student in the allowed timeslot closest to ti, a placed buddy's, or
+// reports false if there is no room. A full closer timeslot wins over free room further away
+// if students without buddies can move out; students with buddies move only as a last resort.
 func (m *matcher) placeNearBuddy(sid int64, ti int) bool {
 	order := m.orderedTimeslots(sid, ti)
 	for _, near := range order {
@@ -130,9 +125,8 @@ func (m *matcher) tryPlace(sid int64, order []int, visited map[int]bool, keepBud
 	return false
 }
 
-// movable lists the occupants of timeslot ti to try moving out for the student, in the order
-// they came in but with the student's buddies last, so making room doesn't split them up
-// when moving someone else would do.
+// movable lists the occupants of timeslot ti in the order they came in, with the student's
+// buddies last so making room doesn't split them up.
 func (m *matcher) movable(sid int64, ti int) []int64 {
 	out := slices.Clone(m.occupants[ti])
 	isBuddy := func(x int64) bool { return slices.Contains(m.buddies[sid], x) }
