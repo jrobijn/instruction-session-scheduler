@@ -1,8 +1,9 @@
-node_modules
-dist
+**/node_modules
+**/dist
 **/*.db
-.env
+**/*.db.bak-*
+**/.env
 .git
 .gitignore
-README.md
-backend/backend
+**/README.md
+apps/*/backend/backend

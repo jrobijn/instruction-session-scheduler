@@ -7,7 +7,7 @@ description: Design system rules ("Range Technical") for the React frontends. Us
 
 Visual identity for a shooting association: steel/gunmetal neutrals, one club-blue accent (official colour `#165b92`), precise and dense like an instrument panel.
 
-Paths below (`src/ui`, `src/styles`, …) are relative to the root of the frontend you are working in, e.g. `frontend/`. Reference implementations: [SessionsPage.tsx](../../../frontend/src/pages/SessionsPage.tsx) (list page), [SessionDetailPage.tsx](../../../frontend/src/pages/SessionDetailPage.tsx) (detail page).
+Paths below (`src/ui`, `src/styles`, …) are relative to the root of the frontend you are working in, e.g. `apps/scheduler/frontend/`. Reference implementations: [SessionsPage.tsx](../../../apps/scheduler/frontend/src/pages/SessionsPage.tsx) (list page), [SessionDetailPage.tsx](../../../apps/scheduler/frontend/src/pages/SessionDetailPage.tsx) (detail page).
 
 ## Hard rules
 
