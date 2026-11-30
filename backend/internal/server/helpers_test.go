@@ -81,7 +81,7 @@ func TestPathIDNotAnInteger(t *testing.T) {
 		{http.MethodDelete, fmt.Sprintf("/api/groups/%d/members/abc", group), "Member not found"},
 		{http.MethodPost, fmt.Sprintf("/api/groups/%d/disciplines/abc", group), "Discipline not found"},
 		{http.MethodDelete, fmt.Sprintf("/api/sessions/%d/instructors/abc", session), "Assignment not found"},
-		{http.MethodPost, fmt.Sprintf("/api/sessions/%d/invitations/abc/admin-cancel", session), "Invitation not found"},
+		{http.MethodPost, fmt.Sprintf("/api/sessions/%d/invitations/abc/withdraw", session), "Invitation not found"},
 		{http.MethodDelete, fmt.Sprintf("/api/timetables/%d/timeslots/abc", draft), "Timeslot not found"},
 	} {
 		e.admin(tc.method, tc.path, map[string]any{}).wantError(http.StatusNotFound, tc.msg)

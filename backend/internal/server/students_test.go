@@ -125,9 +125,10 @@ func TestDeleteStudent(t *testing.T) {
 	aInv := toInt64(f.invitationOf("A")["id"])
 	f.invitationAction("B", "confirm", map[string]any{}).status(http.StatusOK)
 
-	// A also has an unsent invitation for a later session and a confirmed one for a past,
-	// completed session.
+	// A also has an unsent invitation for a later, planned session and a confirmed one for a
+	// past, completed session.
 	later := f.session("2030-02-04", f.timetable)
+	f.exec("UPDATE training_sessions SET status = 'scheduled' WHERE id = ?", later)
 	f.invitation(later, a, f.timeslots[0], f.assign(later, f.instructor("Later")), g, "scheduled")
 	past := f.session("2029-06-01", f.timetable)
 	pastInv := f.invitation(past, a, f.timeslots[0], f.assign(past, f.instructor("Past")), g, "confirmed")
@@ -145,11 +146,19 @@ func TestDeleteStudent(t *testing.T) {
 		statuses[toInt64(r["session_id"])] = r["status"].(string)
 	}
 
-	want := map[int64]string{f.sessionID: "admin_cancelled", later: "admin_cancelled", past: "confirmed"}
+	// The unsent one is deleted, and the later session, left without invitations, is a draft
+	// again.
+	want := map[int64]string{f.sessionID: "withdrawn", past: "confirmed"}
 	for sid, st := range want {
 		if statuses[sid] != st {
 			t.Errorf("invitation for session %d = %s, want %s", sid, statuses[sid], st)
 		}
+	}
+	if st, ok := statuses[later]; ok {
+		t.Errorf("invitation for the later session = %s, want deleted", st)
+	}
+	if st := f.sessionStatus(later); st != "draft" {
+		t.Errorf("later session status = %s, want draft", st)
 	}
 	if f.row("SELECT status FROM invitations WHERE id = ?", pastInv)["status"] != "confirmed" {
 		t.Error("completed session history was changed")
@@ -170,8 +179,8 @@ func TestDeleteStudent(t *testing.T) {
 
 	// A confirmed invitation is cancelled too, and the student is told.
 	f.admin(http.MethodDelete, studentPath(b), nil).status(http.StatusOK)
-	if st := f.statusOf("B"); st != "admin_cancelled" {
-		t.Fatalf("B's invitation = %s, want admin_cancelled", st)
+	if st := f.statusOf("B"); st != "withdrawn" {
+		t.Fatalf("B's invitation = %s, want withdrawn", st)
 	}
 	if n := len(f.mailTo(bEmail)) - mailB; n != 1 {
 		t.Errorf("B got %d cancellation emails, want 1", n)

@@ -93,7 +93,7 @@ Configurable via the Settings page:
 3. **Create Session**: Create a training session for a specific date; attach a timetable.
 4. **Assign Instructors**: Select which instructors are available for that session. Each instructor creates one slot per timeslot.
 5. **Generate Schedule**: Click "Generate Schedule" — the algorithm selects students based on whose turn it is, group quotas, preferred timeslots, buddy constraints, and more (see below).
-6. **Send Invitations**: Click "Send Invitation Emails" to email students with personal RSVP links.
+6. **Send Invitations**: Click "Send Invitation Emails" to email students with personal RSVP links. Emails go out one at a time, so invitations show as *sending* until the mail server has accepted theirs. An invitation whose email could not be sent shows as *email failed*, on the session page and as a count on the sessions list: it keeps its spot but does not expire, and the admin can resend it (per invitation, or all at once) or withdraw it.
 7. **Students Respond**: Students click their link to confirm or decline. The admin UI updates in real time via SSE.
 8. **Auto-Replacement**: If a student declines or their invitation expires, the next eligible student is automatically invited and emailed.
 9. **Complete Session**: After the session, click "Mark as Completed" to credit confirmed students. Mark no-shows as needed.
@@ -152,7 +152,7 @@ After the group quotas are placed, a final pass fills any remaining empty slots 
 
 ### Auto-Replacement Algorithm
 
-When a student declines, cancels after confirming, or lets their invitation expire, the replacement algorithm (`findAndInviteReplacement`) finds a substitute. An admin can also fill an open spot this way with "auto-schedule slot"; cancelling an invitation as admin does not trigger a replacement by itself.
+When a student declines, cancels after confirming, or lets their invitation expire, the replacement algorithm (`findAndInviteReplacement`) finds a substitute. An admin can also fill an open spot this way with "auto-schedule slot"; withdrawing an invitation as admin does not trigger a replacement by itself.
 
 1. **Eligibility**: candidates must pass the same eligibility filters as for generating a schedule, and allow the spot's timeslot
 2. **Same-group preference**: first tries the same group as the original invitation, in that group's queue order. A candidate whose buddy is already invited to the session goes first. For a spot that held a manually-added invitation (no group), this step uses the whole queue.
@@ -164,7 +164,7 @@ When a student declines, cancels after confirming, or lets their invitation expi
 
 There is no stored priority number; the queue is derived from invitation history, so it needs no manual upkeep.
 
-- A student's **last turn** is the date of the latest session they have a `scheduled`, `invited` or `confirmed` invitation for. Declined, expired and (admin-)cancelled invitations do not count, and regenerating a schedule simply deletes the old invitations — so no reversal bookkeeping is needed.
+- A student's **last turn** is the date of the latest session they have a `scheduled`, `sending`, `invited`, `email_failed` or `confirmed` invitation for. Declined, expired, cancelled and withdrawn invitations do not count, and regenerating a schedule simply deletes the old invitations — so no reversal bookkeeping is needed.
 - Students who waited longest go first; never-invited students go to the front.
 - **New members / reactivated members / after a cooldown** (per-group settings): the moments a student joined a group (`joined_at`), was reactivated (`reactivated_at`) and ended a cooldown (`cooldown_until`) are always stored. For each setting set to *Back of the queue*, that moment counts like a last turn (the student is ordered by the latest of them); with *By invitation history* it is ignored. Settings are applied at query time, so changing one immediately re-orders affected members — existing invitations are never changed. Removing a cooldown early ends it now instead of erasing it, so it still counts.
 - **Invite next** (Group detail page → member actions): moves a member to the front until they receive a counted invitation. If that invitation is declined or cancelled, the override stays active.

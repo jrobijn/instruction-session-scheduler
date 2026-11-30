@@ -92,14 +92,19 @@ type invitationTiming struct {
 	StartTime   string `db:"start_time"`
 }
 
-// effectiveStatus is the status as it should be shown, even if the expiry timer has not fired yet.
+// effectiveStatus is the status as it should be shown, even if the expiry timer has not fired
+// yet. A sending invitation has no expiry period yet, but its slot can start.
 func effectiveStatus(inv invitationTiming, minutes float64, loc *time.Location, now time.Time) string {
-	if inv.Status != "invited" {
+	if inv.Status != "invited" && inv.Status != "sending" {
 		return inv.Status
 	}
 
 	if start, ok := slotStart(inv.SessionDate, inv.StartTime, loc); ok && !now.Before(start) {
 		return "invalidated"
+	}
+
+	if inv.Status == "sending" {
+		return inv.Status
 	}
 
 	if minutes > 0 && inv.InvitedAt != "" {

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -41,8 +42,9 @@ type testEnv struct {
 	// counters for unique fixture values
 	students, instructors, groups, disciplines int
 
-	mailMu sync.Mutex
-	mail   []sentEmail
+	mailMu   sync.Mutex
+	mail     []sentEmail
+	failMail map[string]bool // addresses whose emails fail to send; see failMailTo
 }
 
 type sentEmail struct {
@@ -68,11 +70,16 @@ func newTestEnv(t *testing.T) *testEnv {
 		PublicDir:     t.TempDir(),
 	}
 	e := &testEnv{t: t, db: d}
-	mailer := email.NewCapturing(email.Config{FrontendURL: cfg.FrontendURL}, func(to, subject, text, html string) {
+	mailer := email.NewCapturing(email.Config{FrontendURL: cfg.FrontendURL}, func(to, subject, text, html string) error {
 		e.mailMu.Lock()
 		defer e.mailMu.Unlock()
 
+		if e.failMail[to] {
+			return errors.New("test: send failed")
+		}
+
 		e.mail = append(e.mail, sentEmail{to, subject, text, html})
+		return nil
 	})
 
 	e.srv = New(cfg, d, sse.NewHub(), mailer)
@@ -94,6 +101,19 @@ func (e *testEnv) sentMail() []sentEmail {
 	defer e.mailMu.Unlock()
 
 	return append([]sentEmail(nil), e.mail...)
+}
+
+// failMailTo makes emails to addr fail to send (fail false: succeed again). Failed emails are
+// not recorded.
+func (e *testEnv) failMailTo(addr string, fail bool) {
+	e.mailMu.Lock()
+	defer e.mailMu.Unlock()
+
+	if e.failMail == nil {
+		e.failMail = map[string]bool{}
+	}
+
+	e.failMail[addr] = fail
 }
 
 // mailTo returns the emails sent to an address.
@@ -153,6 +173,10 @@ func (e *testEnv) request(method, path string, body any, withAuth bool) *respons
 
 	rec := httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)
+
+	// Emails are sent, and their outcome recorded, in the background: wait so tests see the
+	// state the request leads to.
+	e.srv.mailer.Wait()
 	return &response{t: e.t, Code: rec.Code, Body: rec.Body.Bytes(), rec: rec}
 }
 

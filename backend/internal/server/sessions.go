@@ -62,6 +62,8 @@ func (s *Server) sessionRoutes() {
 			InstructorCount int64   `db:"instructor_count" json:"instructor_count"`
 			InvitationCount int64   `db:"invitation_count" json:"invitation_count"`
 			ConfirmedCount  int64   `db:"confirmed_count" json:"confirmed_count"`
+			EmailFailed     int64   `db:"email_failed_count" json:"email_failed_count"`
+			Sending         int64   `db:"sending_count" json:"sending_count"`
 			TotalSlots      int64   `db:"total_slots" json:"total_slots"` // instructors x timeslots
 		}
 
@@ -70,6 +72,8 @@ func (s *Server) sessionRoutes() {
 				(SELECT COUNT(*) FROM session_slots WHERE session_id = ts.id AND removed = 0) AS instructor_count,
 				(SELECT COUNT(*) FROM invitations WHERE session_id = ts.id) AS invitation_count,
 				(SELECT COUNT(*) FROM invitations WHERE session_id = ts.id AND status = 'confirmed') AS confirmed_count,
+				(SELECT COUNT(*) FROM invitations WHERE session_id = ts.id AND status = 'email_failed') AS email_failed_count,
+				(SELECT COUNT(*) FROM invitations WHERE session_id = ts.id AND status = 'sending') AS sending_count,
 				(SELECT COUNT(*) FROM session_slots WHERE session_id = ts.id AND removed = 0) *
 					(SELECT COUNT(*) FROM timeslots WHERE timetable_id = ts.timetable_id) AS total_slots,
 				tt.name AS timetable_name
@@ -624,7 +628,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		pending, err := db.Many[int64](s.db, "SELECT id FROM invitations WHERE session_id = ? AND email_sent = 0 AND status = 'scheduled'", id)
+		pending, err := db.Many[int64](s.db, "SELECT id FROM invitations WHERE session_id = ? AND status = 'scheduled'", id)
 		if err != nil {
 			return err
 		}
@@ -649,6 +653,7 @@ func (s *Server) sessionRoutes() {
 		}
 
 		s.broadcastSessionReload(id)
+		s.broadcastSessionCounts(id)
 		httpx.OK(w, map[string]any{"sent": len(pending)})
 		return nil
 	})
@@ -774,7 +779,7 @@ func (s *Server) sessionRoutes() {
 				AND s.deleted_at IS NULL
 				AND (s.first_name || ' ' || s.last_name LIKE ? OR s.email LIKE ?)
 				AND s.id NOT IN (
-					SELECT student_id FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'invited', 'confirmed')
+					SELECT student_id FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')
 				)
 			ORDER BY s.last_name ASC, s.first_name ASC
 			LIMIT 15`, like, like, id)
@@ -849,14 +854,14 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND student_id = ? AND status IN ('scheduled', 'invited', 'confirmed')", id, studentID); err != nil {
+		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND student_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", id, studentID); err != nil {
 			return err
 		} else if found {
 			httpx.Error(w, http.StatusConflict, "Student already has an active invitation for this session")
 			return nil
 		}
 
-		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status IN ('scheduled', 'invited', 'confirmed')", id, timeslotID, slotID); err != nil {
+		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", id, timeslotID, slotID); err != nil {
 			return err
 		} else if found {
 			httpx.Error(w, http.StatusConflict, "This slot is already occupied")
@@ -946,7 +951,7 @@ func (s *Server) sessionRoutes() {
 		return nil
 	})
 
-	s.adminRoute("POST /api/sessions/{id}/invitations/{invitationId}/admin-cancel", func(w http.ResponseWriter, r *http.Request) error {
+	s.adminRoute("POST /api/sessions/{id}/invitations/{invitationId}/withdraw", func(w http.ResponseWriter, r *http.Request) error {
 		id, ok := pathID(r, "id")
 		if !ok {
 			httpx.Error(w, http.StatusNotFound, "Training session not found")
@@ -982,18 +987,144 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if st != "scheduled" && st != "invited" && st != "confirmed" {
-			httpx.Error(w, http.StatusBadRequest, "Cannot cancel — invitation is already "+st)
+		if st != "scheduled" && st != "sending" && st != "invited" && st != "email_failed" && st != "confirmed" {
+			httpx.Error(w, http.StatusBadRequest, "Cannot withdraw — invitation is already "+st)
 			return nil
 		}
 
-		if err := s.inTx(func(t *txn) error { return t.adminCancelInvitation(invID) }); err != nil {
+		if err := s.inTx(func(t *txn) error { return t.withdrawInvitation(invID) }); err != nil {
 			return err
 		}
 
-		s.broadcastSessionInvitation(id, invID, map[string]any{"status": "admin_cancelled"})
+		// A scheduled invitation was deleted, and the session may be back to draft.
+		if st == "scheduled" {
+			s.broadcastSessionReload(id)
+		} else {
+			s.broadcastSessionInvitation(id, invID, map[string]any{"status": "withdrawn"})
+		}
 		s.broadcastSessionCounts(id)
 		httpx.Success(w)
+		return nil
+	})
+
+	s.adminRoute("POST /api/sessions/{id}/invitations/{invitationId}/resend", func(w http.ResponseWriter, r *http.Request) error {
+		id, ok := pathID(r, "id")
+		if !ok {
+			httpx.Error(w, http.StatusNotFound, "Training session not found")
+			return nil
+		}
+
+		session, found, err := getSession(s.db, id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			httpx.Error(w, http.StatusNotFound, "Training session not found")
+			return nil
+		}
+
+		if session.Status != "invitations_sent" {
+			httpx.Error(w, http.StatusBadRequest, "Invitation emails can only be resent while the session's invitations are out")
+			return nil
+		}
+
+		invID, ok := pathID(r, "invitationId")
+		if !ok {
+			httpx.Error(w, http.StatusNotFound, "Invitation not found")
+			return nil
+		}
+
+		inv, found, err := invitationByID(s.db, invID)
+		if err != nil {
+			return err
+		}
+		if !found || inv.SessionID != id {
+			httpx.Error(w, http.StatusNotFound, "Invitation not found")
+			return nil
+		}
+
+		if inv.Status != "email_failed" {
+			httpx.Error(w, http.StatusBadRequest, "Only invitations whose email failed can be resent")
+			return nil
+		}
+
+		if start, ok := slotStart(inv.SessionDate, inv.StartTime, clubLocation(s.db)); ok && !s.now().Before(start) {
+			httpx.Error(w, http.StatusBadRequest, "This time slot has already started")
+			return nil
+		}
+
+		if err := s.inTx(func(t *txn) error { return t.sendInvitation(invID) }); err != nil {
+			return err
+		}
+
+		s.broadcastSessionReload(id)
+		s.broadcastSessionCounts(id)
+		httpx.Success(w)
+		return nil
+	})
+
+	// Resends every failed invitation email of the session whose time slot hasn't started.
+	s.adminRoute("POST /api/sessions/{id}/resend-failed-invitations", func(w http.ResponseWriter, r *http.Request) error {
+		id, ok := pathID(r, "id")
+		if !ok {
+			httpx.Error(w, http.StatusNotFound, "Training session not found")
+			return nil
+		}
+
+		session, found, err := getSession(s.db, id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			httpx.Error(w, http.StatusNotFound, "Training session not found")
+			return nil
+		}
+
+		if session.Status != "invitations_sent" {
+			httpx.Error(w, http.StatusBadRequest, "Invitation emails can only be resent while the session's invitations are out")
+			return nil
+		}
+
+		failed, err := db.Many[struct {
+			ID        int64  `db:"id"`
+			StartTime string `db:"start_time"`
+		}](s.db, `
+			SELECT inv.id, tslot.start_time
+			FROM invitations inv
+			JOIN timeslots tslot ON tslot.id = inv.timeslot_id
+			WHERE inv.session_id = ? AND inv.status = 'email_failed'
+			ORDER BY tslot.start_time ASC, inv.id ASC`, id)
+		if err != nil {
+			return err
+		}
+
+		loc, now := clubLocation(s.db), s.now()
+		resent := 0
+		err = s.inTx(func(t *txn) error {
+			for _, inv := range failed {
+				if start, ok := slotStart(session.Date, inv.StartTime, loc); ok && !now.Before(start) {
+					continue
+				}
+
+				if err := t.sendInvitation(inv.ID); err != nil {
+					return err
+				}
+
+				resent++
+			}
+
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+
+		if resent > 0 {
+			s.broadcastSessionReload(id)
+			s.broadcastSessionCounts(id)
+		}
+
+		httpx.OK(w, map[string]any{"sent": resent})
 		return nil
 	})
 
@@ -1044,7 +1175,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status IN ('scheduled', 'invited', 'confirmed')", id, timeslotID, slotID); err != nil {
+		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", id, timeslotID, slotID); err != nil {
 			return err
 		} else if found {
 			httpx.Error(w, http.StatusConflict, "This slot is already occupied")
@@ -1057,7 +1188,7 @@ func (s *Server) sessionRoutes() {
 			GroupID *int64 `db:"group_id"`
 		}
 
-		last, _, err := db.One[vacated](s.db, "SELECT id, group_id FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status NOT IN ('scheduled', 'invited', 'confirmed') ORDER BY responded_at DESC LIMIT 1",
+		last, _, err := db.One[vacated](s.db, "SELECT id, group_id FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status NOT IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed') ORDER BY responded_at DESC LIMIT 1",
 			id, timeslotID, slotID)
 		if err != nil {
 			return err
@@ -1107,19 +1238,19 @@ func (s *Server) sessionRoutes() {
 		open, err := db.Many[struct {
 			ID     int64  `db:"id"`
 			Status string `db:"status"`
-		}](s.db, "SELECT id, status FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'invited', 'confirmed')", id)
+		}](s.db, "SELECT id, status FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", id)
 		if err != nil {
 			return err
 		}
 
-		cancelled := 0 // invitations the students knew about
+		cancelled := 0 // invitations whose students are told: now, or once their invitation email has gone out
 		err = s.inTx(func(t *txn) error {
 			for _, inv := range open {
-				if err := t.adminCancelInvitation(inv.ID); err != nil {
+				if err := t.withdrawInvitation(inv.ID); err != nil {
 					return err
 				}
 
-				if inv.Status != "scheduled" {
+				if inv.Status == "sending" || inv.Status == "invited" || inv.Status == "confirmed" {
 					cancelled++
 				}
 			}
@@ -1178,33 +1309,27 @@ func (s *Server) sessionRoutes() {
 }
 
 // removeSlot takes an instructor's slot out of a session: active invitations on it are
-// admin-cancelled, unsent ones deleted, and older ones kept as history. It returns the number
-// of cancelled invitations.
+// withdrawn (see withdrawInvitation), and older ones stay linked to it as history. It returns
+// the number of withdrawn invitations whose students are told: now, or once their invitation
+// email has gone out.
 func (t *txn) removeSlot(sessionID int64, slotID int64) (int, error) {
-	affected, err := db.Many[struct {
+	active, err := db.Many[struct {
 		ID     int64  `db:"id"`
 		Status string `db:"status"`
-	}](t.q, "SELECT id, status FROM invitations WHERE slot_id = ?", slotID)
+	}](t.q, "SELECT id, status FROM invitations WHERE slot_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", slotID)
 	if err != nil {
 		return 0, err
 	}
 
 	cancelled := 0
-	for _, inv := range affected {
-		switch inv.Status {
-		case "invited", "confirmed":
-			cancelled++
-			if err := t.adminCancelInvitation(inv.ID); err != nil {
-				return 0, err
-			}
-		case "scheduled":
-			// Not sent yet: just delete.
-			if _, err := t.q.Exec("DELETE FROM invitations WHERE id = ?", inv.ID); err != nil {
-				return 0, err
-			}
+	for _, inv := range active {
+		if err := t.withdrawInvitation(inv.ID); err != nil {
+			return 0, err
 		}
 
-		// Other statuses are history and stay linked to the slot.
+		if inv.Status == "sending" || inv.Status == "invited" || inv.Status == "confirmed" {
+			cancelled++
+		}
 	}
 
 	if _, err := t.q.Exec("UPDATE session_slots SET removed = 1 WHERE id = ?", slotID); err != nil {
@@ -1221,22 +1346,28 @@ func (t *txn) removeSlot(sessionID int64, slotID int64) (int, error) {
 
 func (s *Server) broadcastSessionCounts(sessionID int64) {
 	counts, err := db.Get[struct {
-		Total     int64 `db:"total"`
-		Confirmed int64 `db:"confirmed"`
+		Total       int64 `db:"total"`
+		Confirmed   int64 `db:"confirmed"`
+		EmailFailed int64 `db:"email_failed"`
+		Sending     int64 `db:"sending"`
 	}](s.db, `
 		SELECT
 			(SELECT COUNT(*) FROM invitations WHERE session_id = ?) AS total,
-			(SELECT COUNT(*) FROM invitations WHERE session_id = ? AND status = 'confirmed') AS confirmed`,
-		sessionID, sessionID)
+			(SELECT COUNT(*) FROM invitations WHERE session_id = ? AND status = 'confirmed') AS confirmed,
+			(SELECT COUNT(*) FROM invitations WHERE session_id = ? AND status = 'email_failed') AS email_failed,
+			(SELECT COUNT(*) FROM invitations WHERE session_id = ? AND status = 'sending') AS sending`,
+		sessionID, sessionID, sessionID, sessionID)
 	if err != nil {
 		log.Printf("server: session counts %d: %v", sessionID, err)
 		return
 	}
 
 	s.hub.Broadcast(sessionsListChannel, "session_counts_updated", map[string]any{
-		"session_id":       sessionID,
-		"invitation_count": counts.Total,
-		"confirmed_count":  counts.Confirmed,
+		"session_id":         sessionID,
+		"invitation_count":   counts.Total,
+		"confirmed_count":    counts.Confirmed,
+		"email_failed_count": counts.EmailFailed,
+		"sending_count":      counts.Sending,
 	})
 }
 

@@ -87,7 +87,7 @@ function formatDate(dateStr: string) {
   return d.toLocaleDateString(getLocale() === 'nl' ? 'nl-NL' : 'en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 }
 
-const INACTIVE_STATUSES = ['declined', 'expired', 'invalidated', 'cancelled', 'admin_cancelled'];
+const INACTIVE_STATUSES = ['declined', 'expired', 'invalidated', 'cancelled', 'withdrawn'];
 
 interface InstructorPickerProps {
   title?: string;
@@ -170,7 +170,13 @@ export default function SessionDetailPage() {
     img.onload = () => { logoRef.current = img; };
   }, []);
 
+  // An invitation update that arrives while the session is loading may be older than the
+  // response, which would then overwrite it: load again once the loads in flight are done.
+  const loadsInFlight = useRef(0);
+  const staleLoad = useRef(false);
+
   const load = async () => {
+    loadsInFlight.current++;
     try {
       const [sess, instr, tts, settings] = await Promise.all([
         api.getSession(Number(id)),
@@ -188,6 +194,11 @@ export default function SessionDetailPage() {
       setError(err.message);
     } finally {
       setLoading(false);
+      loadsInFlight.current--;
+      if (loadsInFlight.current === 0 && staleLoad.current) {
+        staleLoad.current = false;
+        load();
+      }
     }
   };
 
@@ -200,6 +211,7 @@ export default function SessionDetailPage() {
 
     es.addEventListener('invitation_updated', (e) => {
       const data = JSON.parse(e.data);
+      if (loadsInFlight.current > 0) staleLoad.current = true;
       setSession(prev => {
         if (!prev) return prev;
         return {
@@ -284,9 +296,9 @@ export default function SessionDetailPage() {
     const activeInvs = session?.invitations.filter(
       inv => inv.instructor_id === instructorId &&
         inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' &&
-        inv.status !== 'cancelled' && inv.status !== 'admin_cancelled'
+        inv.status !== 'cancelled' && inv.status !== 'withdrawn'
     ) || [];
-    const sentInvs = activeInvs.filter(inv => inv.status === 'invited' || inv.status === 'confirmed');
+    const sentInvs = activeInvs.filter(inv => inv.status === 'sending' || inv.status === 'invited' || inv.status === 'confirmed');
     if (sentInvs.length > 0) {
       if (!await confirm({ title: t.remove, message: t.confirmRemoveInstructor(sentInvs.length), confirmLabel: t.remove, danger: true })) return;
     }
@@ -379,13 +391,36 @@ export default function SessionDetailPage() {
     }
   };
 
-  const adminCancelInvitation = async (invitationId: number) => {
-    if (!await confirm({ title: t.adminCancelInvitation, message: t.confirmAdminCancel, confirmLabel: t.adminCancelInvitation, danger: true })) return;
+  const withdrawInvitation = async (inv: Invitation) => {
+    const message = inv.status === 'email_failed' ? t.confirmWithdrawUnsent : t.confirmWithdraw;
+    if (!await confirm({ title: t.withdrawInvitation, message, confirmLabel: t.withdrawInvitation, danger: true })) return;
     try {
-      await api.adminCancelInvitation(Number(id), invitationId);
+      await api.withdrawInvitation(Number(id), inv.id);
       load();
     } catch (err: any) {
       toast(err.message);
+    }
+  };
+
+  const resendInvitation = async (invitationId: number) => {
+    try {
+      await api.resendInvitation(Number(id), invitationId);
+      load();
+    } catch (err: any) {
+      toast(err.message);
+    }
+  };
+
+  const resendFailedInvitations = async () => {
+    setActionLoading('resending');
+    try {
+      const result = await api.resendFailedInvitations(Number(id));
+      if (result.sent === 0) toast(t.noEmailsResent, 'info');
+      load();
+    } catch (err: any) {
+      toast(err.message);
+    } finally {
+      setActionLoading('');
     }
   };
 
@@ -416,7 +451,7 @@ export default function SessionDetailPage() {
   };
 
   const cancelSession = async () => {
-    const activeCount = session?.invitations.filter(inv => inv.status === 'invited' || inv.status === 'confirmed').length || 0;
+    const activeCount = session?.invitations.filter(inv => inv.status === 'sending' || inv.status === 'invited' || inv.status === 'confirmed').length || 0;
     if (!await confirm({ title: t.cancelSession, message: t.confirmCancelSession(activeCount), confirmLabel: t.cancelSession, danger: true })) return;
     setActionLoading('cancelling');
     try {
@@ -455,10 +490,12 @@ export default function SessionDetailPage() {
   const confirmed = session.invitations.filter(i => i.status === 'confirmed').length;
   const declined = session.invitations.filter(i => i.status === 'declined').length;
   const cancelled = session.invitations.filter(i => i.status === 'cancelled').length;
-  const adminCancelled = session.invitations.filter(i => i.status === 'admin_cancelled').length;
+  const withdrawn = session.invitations.filter(i => i.status === 'withdrawn').length;
   const expired = session.invitations.filter(i => i.status === 'expired').length;
   const invalidated = session.invitations.filter(i => i.status === 'invalidated').length;
   const invited = session.invitations.filter(i => i.status === 'invited').length;
+  const sending = session.invitations.filter(i => i.status === 'sending').length;
+  const emailFailed = session.invitations.filter(i => i.status === 'email_failed').length;
   const scheduled = session.invitations.filter(i => i.status === 'scheduled').length;
 
   // Build schedule grid: timeslots as rows, instructors as columns
@@ -467,7 +504,7 @@ export default function SessionDetailPage() {
     scheduleGrid[ts.id] = {};
   }
   for (const inv of session.invitations) {
-    if (inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' && inv.status !== 'cancelled' && inv.status !== 'admin_cancelled') {
+    if (inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' && inv.status !== 'cancelled' && inv.status !== 'withdrawn') {
       scheduleGrid[inv.timeslot_id] ??= {};
       scheduleGrid[inv.timeslot_id][inv.instructor_id] = inv;
     }
@@ -505,7 +542,7 @@ export default function SessionDetailPage() {
         entries.push({ timeslotId: ts.id, instructorId: instr.id, startTime: ts.start_time, instructorName: instrName, invitation: inv, empty: false });
       }
       // If no active (non-declined/expired) invitation occupies this slot, add an empty row
-      const hasActive = slotInvitations.some(inv => inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' && inv.status !== 'cancelled' && inv.status !== 'admin_cancelled');
+      const hasActive = slotInvitations.some(inv => inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' && inv.status !== 'cancelled' && inv.status !== 'withdrawn');
       if (!hasActive) {
         entries.push({ timeslotId: ts.id, instructorId: instr.id, startTime: ts.start_time, instructorName: instrName, invitation: null, empty: true });
       }
@@ -966,18 +1003,33 @@ export default function SessionDetailPage() {
 
       {(session.invitations.length > 0 || (canEdit && session.timeslots.length > 0 && session.instructors.length > 0)) && (
         <Card title={t.invitationsCount(session.invitations.length)} flush>
-          <div className={styles.summary}>
+          <Stack gap={3} className={styles.summary}>
+            {emailFailed > 0 && session.status === 'invitations_sent' && (
+              <Alert
+                tone="danger"
+                title={t.emailFailedTitle(emailFailed)}
+                action={(
+                  <Button size="sm" icon={<RefreshCw />} onClick={resendFailedInvitations} disabled={busy('resending')}>
+                    {t.resendAllEmails}
+                  </Button>
+                )}
+              >
+                {t.emailFailedHint}
+              </Alert>
+            )}
             <Row gap={2} wrap>
               <Badge tone="success" icon={false}>{t.summaryConfirmed(confirmed)}</Badge>
               <Badge tone="warning" icon={false}>{t.summaryInvited(invited)}</Badge>
+              {sending > 0 && <Badge tone="info" icon={false}>{t.summarySending(sending)}</Badge>}
               {scheduled > 0 && <Badge icon={false}>{t.summaryScheduled(scheduled)}</Badge>}
+              {emailFailed > 0 && <Badge tone="danger" icon={false}>{t.summaryEmailFailed(emailFailed)}</Badge>}
               <Badge tone="danger" icon={false}>{t.summaryDeclined(declined)}</Badge>
               {cancelled > 0 && <Badge tone="danger" icon={false}>{t.summaryCancelled(cancelled)}</Badge>}
-              {adminCancelled > 0 && <Badge tone="danger" icon={false}>{t.summaryWithdrawn(adminCancelled)}</Badge>}
+              {withdrawn > 0 && <Badge tone="danger" icon={false}>{t.summaryWithdrawn(withdrawn)}</Badge>}
               {expired > 0 && <Badge tone="danger" icon={false}>{t.summaryExpired(expired)}</Badge>}
               {invalidated > 0 && <Badge tone="danger" icon={false}>{t.summaryInvalidated(invalidated)}</Badge>}
             </Row>
-          </div>
+          </Stack>
           <Table embedded>
             <thead>
               <tr>
@@ -1049,13 +1101,18 @@ export default function SessionDetailPage() {
                                 />
                               </Tooltip>
                             )}
+                            {inv.status === 'email_failed' && session.status === 'invitations_sent' && (
+                              <Tooltip content={t.resendEmail}>
+                                <Button variant="ghost" size="sm" icon={<RefreshCw />} aria-label={t.resendEmail} onClick={() => resendInvitation(inv.id)} />
+                              </Tooltip>
+                            )}
                             {isActive && (canEdit ? (
                               <Tooltip content={t.remove}>
                                 <Button variant="ghost" size="sm" icon={<X />} aria-label={t.remove} onClick={() => removeInvitation(inv.id)} />
                               </Tooltip>
                             ) : (
-                              <Tooltip content={t.adminCancelInvitation}>
-                                <Button variant="ghost" size="sm" icon={<Ban />} aria-label={t.adminCancelInvitation} onClick={() => adminCancelInvitation(inv.id)} />
+                              <Tooltip content={t.withdrawInvitation}>
+                                <Button variant="ghost" size="sm" icon={<Ban />} aria-label={t.withdrawInvitation} onClick={() => withdrawInvitation(inv)} />
                               </Tooltip>
                             ))}
                           </Row>

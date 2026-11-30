@@ -163,3 +163,80 @@ func TestMigrateMovesInviteNextToStudents(t *testing.T) {
 		t.Fatalf("after down, student_groups.invite_next_at = %v (%v)", a, err)
 	}
 }
+
+func TestMigrateInvitationStatuses(t *testing.T) {
+	d, _ := openTemp(t)
+	ctx := context.Background()
+	provider, err := goose.NewProvider(goose.DialectSQLite3, d.DB.DB, migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, q := range []string{
+		"INSERT INTO timetables (id, name) VALUES (1, 'T')",
+		"INSERT INTO timeslots (id, timetable_id, start_time) VALUES (1, 1, '18:00')",
+		"INSERT INTO training_sessions (id, date, timetable_id) VALUES (1, '2030-01-07', 1)",
+		"INSERT INTO instructors (id, first_name, last_name, email) VALUES (1, 'I', 'X', 'i@example.com')",
+		"INSERT INTO session_slots (id, session_id, instructor_id) VALUES (1, 1, 1)",
+		"INSERT INTO students (id, first_name, last_name, email) VALUES (1, 'A', 'X', 'a@example.com')",
+		"INSERT INTO invitations (id, session_id, student_id, timeslot_id, slot_id, token, status, email_sent) VALUES (7, 1, 1, 1, 1, 'tok', 'invited', 1)",
+		"INSERT INTO invitations (id, session_id, student_id, timeslot_id, slot_id, token, status, email_sent) VALUES (8, 1, 1, 1, 1, 'tok8', 'admin_cancelled', 1)",
+		"INSERT INTO notifications (type, invitation_id, session_id, session_date) VALUES ('invitation_confirmed', 7, 1, '2030-01-07')",
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := provider.UpTo(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+
+	// The rows survive the rebuild, notifications included, and the new statuses are allowed.
+	for _, st := range []string{"sending", "email_failed"} {
+		if _, err := d.Exec("UPDATE invitations SET status = ? WHERE id = 7", st); err != nil {
+			t.Fatalf("%s refused: %v", st, err)
+		}
+	}
+
+	if _, err := d.Exec("SELECT email_sent FROM invitations"); err == nil {
+		t.Fatal("email_sent still exists")
+	}
+
+	var status string
+	if err := d.QueryRow("SELECT status FROM invitations WHERE id = 8").Scan(&status); err != nil || status != "withdrawn" {
+		t.Fatalf("admin_cancelled became %q (%v), want withdrawn", status, err)
+	}
+	if _, err := d.Exec("UPDATE invitations SET status = 'admin_cancelled' WHERE id = 8"); err == nil {
+		t.Fatal("admin_cancelled still allowed")
+	}
+
+	var notifications int
+	if err := d.QueryRow("SELECT COUNT(*) FROM notifications WHERE invitation_id = 7").Scan(&notifications); err != nil || notifications != 1 {
+		t.Fatalf("%d notifications for the invitation (%v), want 1", notifications, err)
+	}
+
+	// Foreign keys are enforced again.
+	if _, err := d.Exec("INSERT INTO invitations (session_id, student_id, timeslot_id, slot_id, token) VALUES (99, 1, 1, 1, 'x')"); err == nil {
+		t.Fatal("invitation for a missing session accepted: foreign keys are off")
+	}
+
+	// Down turns email_failed back into invited (unsent), and withdrawn into admin_cancelled.
+	if _, err := provider.DownTo(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+
+	var sent int
+	if err := d.QueryRow("SELECT status, email_sent FROM invitations WHERE id = 7").Scan(&status, &sent); err != nil || status != "invited" || sent != 0 {
+		t.Fatalf("after down, status = %q, email_sent = %d (%v); want invited, 0", status, sent, err)
+	}
+	if err := d.QueryRow("SELECT status, email_sent FROM invitations WHERE id = 8").Scan(&status, &sent); err != nil || status != "admin_cancelled" || sent != 1 {
+		t.Fatalf("after down, withdrawn invitation = %q, email_sent = %d (%v); want admin_cancelled, 1", status, sent, err)
+	}
+	if err := d.QueryRow("SELECT COUNT(*) FROM notifications WHERE invitation_id = 7").Scan(&notifications); err != nil || notifications != 1 {
+		t.Fatalf("after down, %d notifications for the invitation (%v), want 1", notifications, err)
+	}
+}

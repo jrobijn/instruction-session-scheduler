@@ -88,9 +88,9 @@ func TestDeleteInstructorRemovesThemFromSessions(t *testing.T) {
 			removed(f.slots[0]), removed(draftSlot), removed(f.slots[1]), removed(pastSlot))
 	}
 
-	// Their invited and confirmed students are admin-cancelled and emailed...
+	// Their invited and confirmed students are withdrawn and emailed...
 	for _, inv := range onSlot(f.slots[0]) {
-		if inv["status"] != "admin_cancelled" || f.hasTimer(toInt64(inv["id"])) {
+		if inv["status"] != "withdrawn" || f.hasTimer(toInt64(inv["id"])) {
 			t.Errorf("invitation %v = %s", inv["id"], inv["status"])
 		}
 	}
