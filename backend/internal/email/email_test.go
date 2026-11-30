@@ -36,10 +36,10 @@ func TestEmailHTML(t *testing.T) {
 			func(m *Mailer, l string) { p := session; p.Locale = l; m.SendCancellation(p) }},
 		{"cancellation", "nl", "Instructiesessie geannuleerd — " + club, "vrijdag 16 oktober 2026", "",
 			func(m *Mailer, l string) { p := session; p.Locale = l; m.SendCancellation(p) }},
-		{"admin cancellation", "en", "Instruction Session Invitation Withdrawn — " + club, "Friday, 16 October 2026", "",
-			func(m *Mailer, l string) { p := session; p.Locale = l; m.SendAdminCancellation(p) }},
-		{"admin cancellation", "nl", "Instructiesessie uitnodiging ingetrokken — " + club, "vrijdag 16 oktober 2026", "",
-			func(m *Mailer, l string) { p := session; p.Locale = l; m.SendAdminCancellation(p) }},
+		{"withdrawal", "en", "Instruction Session Invitation Withdrawn — " + club, "Friday, 16 October 2026", "",
+			func(m *Mailer, l string) { p := session; p.Locale = l; m.SendWithdrawal(p) }},
+		{"withdrawal", "nl", "Instructiesessie uitnodiging ingetrokken — " + club, "vrijdag 16 oktober 2026", "",
+			func(m *Mailer, l string) { p := session; p.Locale = l; m.SendWithdrawal(p) }},
 	}
 
 	for _, c := range cases {

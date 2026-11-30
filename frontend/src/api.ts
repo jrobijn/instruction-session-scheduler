@@ -63,7 +63,7 @@ export const api = {
   searchAvailableStudents: (sessionId: number, q: string) => request(`/sessions/${sessionId}/available-students?q=${encodeURIComponent(q)}`),
   addSessionInvitation: (sessionId: number, data: { student_id: number; timeslot_id: number; instructor_id: number }) => request(`/sessions/${sessionId}/invitations`, { method: 'POST', body: JSON.stringify(data) }),
   removeSessionInvitation: (sessionId: number, invitationId: number) => request(`/sessions/${sessionId}/invitations/${invitationId}`, { method: 'DELETE' }),
-  adminCancelInvitation: (sessionId: number, invitationId: number) => request(`/sessions/${sessionId}/invitations/${invitationId}/admin-cancel`, { method: 'POST' }),
+  withdrawInvitation: (sessionId: number, invitationId: number) => request(`/sessions/${sessionId}/invitations/${invitationId}/withdraw`, { method: 'POST' }),
   resendInvitation: (sessionId: number, invitationId: number) => request(`/sessions/${sessionId}/invitations/${invitationId}/resend`, { method: 'POST' }),
   resendFailedInvitations: (sessionId: number): Promise<{ sent: number }> => request(`/sessions/${sessionId}/resend-failed-invitations`, { method: 'POST' }),
   autoScheduleSlot: (sessionId: number, timeslotId: number, instructorId: number) => request(`/sessions/${sessionId}/auto-schedule-slot`, { method: 'POST', body: JSON.stringify({ timeslot_id: timeslotId, instructor_id: instructorId }) }),

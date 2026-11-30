@@ -567,14 +567,14 @@ func TestWithdrawFailedInvitation(t *testing.T) {
 	email := f.studentEmail(toInt64(a["student_id"]))
 	f.failMailTo(email, false)
 
-	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(a["id"]), "admin-cancel"), nil).status(http.StatusOK)
-	if st := f.statusOf("A"); st != "admin_cancelled" || len(f.mailTo(email)) != 0 {
-		t.Fatalf("status = %s, %d emails; want admin_cancelled and none", st, len(f.mailTo(email)))
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(a["id"]), "withdraw"), nil).status(http.StatusOK)
+	if st := f.statusOf("A"); st != "withdrawn" || len(f.mailTo(email)) != 0 {
+		t.Fatalf("status = %s, %d emails; want withdrawn and none", st, len(f.mailTo(email)))
 	}
 
 	// Cancelling the session doesn't count B: they never knew about it.
 	got := f.admin(http.MethodPost, sessionPath(f.sessionID, "cancel"), nil).status(http.StatusOK).object()
-	if got["cancelled_invitations"] != float64(0) || f.statusOf("B") != "admin_cancelled" {
+	if got["cancelled_invitations"] != float64(0) || f.statusOf("B") != "withdrawn" {
 		t.Fatalf("cancelled_invitations = %v, B %s", got["cancelled_invitations"], f.statusOf("B"))
 	}
 }

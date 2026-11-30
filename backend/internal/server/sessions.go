@@ -948,7 +948,7 @@ func (s *Server) sessionRoutes() {
 		return nil
 	})
 
-	s.adminRoute("POST /api/sessions/{id}/invitations/{invitationId}/admin-cancel", func(w http.ResponseWriter, r *http.Request) error {
+	s.adminRoute("POST /api/sessions/{id}/invitations/{invitationId}/withdraw", func(w http.ResponseWriter, r *http.Request) error {
 		id, ok := pathID(r, "id")
 		if !ok {
 			httpx.Error(w, http.StatusNotFound, "Training session not found")
@@ -985,15 +985,20 @@ func (s *Server) sessionRoutes() {
 		}
 
 		if st != "scheduled" && st != "invited" && st != "email_failed" && st != "confirmed" {
-			httpx.Error(w, http.StatusBadRequest, "Cannot cancel — invitation is already "+st)
+			httpx.Error(w, http.StatusBadRequest, "Cannot withdraw — invitation is already "+st)
 			return nil
 		}
 
-		if err := s.inTx(func(t *txn) error { return t.adminCancelInvitation(invID) }); err != nil {
+		if err := s.inTx(func(t *txn) error { return t.withdrawInvitation(invID) }); err != nil {
 			return err
 		}
 
-		s.broadcastSessionInvitation(id, invID, map[string]any{"status": "admin_cancelled"})
+		// A scheduled invitation was deleted, and the session may be back to draft.
+		if st == "scheduled" {
+			s.broadcastSessionReload(id)
+		} else {
+			s.broadcastSessionInvitation(id, invID, map[string]any{"status": "withdrawn"})
+		}
 		s.broadcastSessionCounts(id)
 		httpx.Success(w)
 		return nil
@@ -1238,7 +1243,7 @@ func (s *Server) sessionRoutes() {
 		cancelled := 0 // invitations the students knew about
 		err = s.inTx(func(t *txn) error {
 			for _, inv := range open {
-				if err := t.adminCancelInvitation(inv.ID); err != nil {
+				if err := t.withdrawInvitation(inv.ID); err != nil {
 					return err
 				}
 
@@ -1301,38 +1306,26 @@ func (s *Server) sessionRoutes() {
 }
 
 // removeSlot takes an instructor's slot out of a session: active invitations on it are
-// admin-cancelled, unsent ones deleted, and older ones kept as history. It returns the number
-// of cancelled invitations.
+// withdrawn (see withdrawInvitation), and older ones stay linked to it as history. It returns
+// the number of cancelled invitations the students knew about.
 func (t *txn) removeSlot(sessionID int64, slotID int64) (int, error) {
-	affected, err := db.Many[struct {
+	active, err := db.Many[struct {
 		ID     int64  `db:"id"`
 		Status string `db:"status"`
-	}](t.q, "SELECT id, status FROM invitations WHERE slot_id = ?", slotID)
+	}](t.q, "SELECT id, status FROM invitations WHERE slot_id = ? AND status IN ('scheduled', 'invited', 'email_failed', 'confirmed')", slotID)
 	if err != nil {
 		return 0, err
 	}
 
 	cancelled := 0
-	for _, inv := range affected {
-		switch inv.Status {
-		case "invited", "confirmed":
-			cancelled++
-			if err := t.adminCancelInvitation(inv.ID); err != nil {
-				return 0, err
-			}
-		case "email_failed":
-			// The student never got it, so it isn't counted.
-			if err := t.adminCancelInvitation(inv.ID); err != nil {
-				return 0, err
-			}
-		case "scheduled":
-			// Not sent yet: just delete.
-			if _, err := t.q.Exec("DELETE FROM invitations WHERE id = ?", inv.ID); err != nil {
-				return 0, err
-			}
+	for _, inv := range active {
+		if err := t.withdrawInvitation(inv.ID); err != nil {
+			return 0, err
 		}
 
-		// Other statuses are history and stay linked to the slot.
+		if inv.Status == "invited" || inv.Status == "confirmed" {
+			cancelled++
+		}
 	}
 
 	if _, err := t.q.Exec("UPDATE session_slots SET removed = 1 WHERE id = ?", slotID); err != nil {

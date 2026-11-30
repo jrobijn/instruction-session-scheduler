@@ -343,7 +343,7 @@ const en = {
       confirmed: 'confirmed',
       declined: 'declined',
       cancelled: 'cancelled',
-      admin_cancelled: 'withdrawn',
+      withdrawn: 'withdrawn',
       expired: 'expired',
       invalidated: 'invalidated',
       scheduled: 'scheduled',
@@ -437,9 +437,9 @@ const en = {
   yesDecline: 'Yes, decline',
   yesCancel: 'Yes, cancel',
   goBack: 'Go back',
-  adminCancelInvitation: 'Withdraw Invitation',
-  confirmAdminCancel: 'Are you sure you want to withdraw this invitation? The student will be notified by email.',
-  confirmAdminCancelUnsent: "Are you sure you want to withdraw this invitation? The student never received it, so they won't be emailed.",
+  withdrawInvitation: 'Withdraw Invitation',
+  confirmWithdraw: 'Are you sure you want to withdraw this invitation? The student will be notified by email.',
+  confirmWithdrawUnsent: "Are you sure you want to withdraw this invitation? The student never received it, so they won't be emailed.",
   autoScheduleStudent: 'Automatically schedule a student',
   autoScheduleLabel: 'Auto-invite',
   noReplacementFound: 'No eligible replacement student could be found.',
@@ -475,7 +475,7 @@ const en = {
   decisionOverflow: 'Assigned in overflow pass (all group quotas filled)',
   decisionReplacedStudent: (name: string) => name ? `Replacing ${name}` : 'Replacing',
   decisionReplacementReason: (reason: string) => {
-    const map: Record<string, string> = { declined: 'declined', expired: 'expired', cancelled: 'cancelled', admin_cancelled: 'withdrawn' };
+    const map: Record<string, string> = { declined: 'declined', expired: 'expired', cancelled: 'cancelled', withdrawn: 'withdrawn' };
     return `Previous student ${map[reason] || reason}`;
   },
   decisionSameGroupMatch: 'Same group as original',

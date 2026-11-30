@@ -345,7 +345,7 @@ const nl: Translations = {
       confirmed: 'bevestigd',
       declined: 'afgewezen',
       cancelled: 'geannuleerd',
-      admin_cancelled: 'ingetrokken',
+      withdrawn: 'ingetrokken',
       expired: 'verlopen',
       invalidated: 'vervallen',
       scheduled: 'ingepland',
@@ -439,9 +439,9 @@ const nl: Translations = {
   yesDecline: 'Ja, afwijzen',
   yesCancel: 'Ja, annuleren',
   goBack: 'Terug',
-  adminCancelInvitation: 'Uitnodiging intrekken',
-  confirmAdminCancel: 'Weet je zeker dat je deze uitnodiging wilt intrekken? De leerling wordt per e-mail op de hoogte gebracht.',
-  confirmAdminCancelUnsent: 'Weet je zeker dat je deze uitnodiging wilt intrekken? De leerling heeft hem nooit ontvangen en krijgt dus geen e-mail.',
+  withdrawInvitation: 'Uitnodiging intrekken',
+  confirmWithdraw: 'Weet je zeker dat je deze uitnodiging wilt intrekken? De leerling wordt per e-mail op de hoogte gebracht.',
+  confirmWithdrawUnsent: 'Weet je zeker dat je deze uitnodiging wilt intrekken? De leerling heeft hem nooit ontvangen en krijgt dus geen e-mail.',
   autoScheduleStudent: 'Automatisch een leerling inplannen',
   autoScheduleLabel: 'Auto-uitnodigen',
   noReplacementFound: 'Er kon geen geschikte vervangende leerling worden gevonden.',
@@ -477,7 +477,7 @@ const nl: Translations = {
   decisionOverflow: 'Toegewezen in overloopronde (alle groepsquota vol)',
   decisionReplacedStudent: (name: string) => name ? `Vervangt ${name}` : 'Vervangt',
   decisionReplacementReason: (reason: string) => {
-    const map: Record<string, string> = { declined: 'afgewezen', expired: 'verlopen', cancelled: 'geannuleerd', admin_cancelled: 'ingetrokken' };
+    const map: Record<string, string> = { declined: 'afgewezen', expired: 'verlopen', cancelled: 'geannuleerd', withdrawn: 'ingetrokken' };
     return `Vorige leerling ${map[reason] || reason}`;
   },
   decisionSameGroupMatch: 'Zelfde groep als origineel',

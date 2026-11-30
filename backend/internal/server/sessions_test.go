@@ -304,8 +304,8 @@ func TestRemoveInstructor(t *testing.T) {
 		t.Fatalf("cancelled = %v, want 2", res["cancelled"])
 	}
 	for _, n := range []string{confirmed, invited} {
-		if st := f.statusOf(n); st != "admin_cancelled" {
-			t.Errorf("%s status = %s, want admin_cancelled", n, st)
+		if st := f.statusOf(n); st != "withdrawn" {
+			t.Errorf("%s status = %s, want withdrawn", n, st)
 		}
 	}
 	if st := f.statusOf("E"); st != "declined" {
@@ -380,7 +380,7 @@ func TestReplaceInstructorMergesRemovedSlot(t *testing.T) {
 	returning := f.instructor("Returning")
 	removedSlot := f.assign(f.sessionID, returning)
 	f.exec("UPDATE session_slots SET removed = 1 WHERE id = ?", removedSlot)
-	history := f.invitation(f.sessionID, f.student("E", g), f.timeslots[0], removedSlot, g, "admin_cancelled")
+	history := f.invitation(f.sessionID, f.student("E", g), f.timeslots[0], removedSlot, g, "withdrawn")
 
 	f.admin(http.MethodPost, sessionPath(f.sessionID, "instructors", fmt.Sprint(old), "replace"), map[string]any{"new_instructor_id": returning}).status(http.StatusOK)
 	if f.row("SELECT 1 FROM session_slots WHERE id = ?", removedSlot) != nil {
@@ -543,45 +543,54 @@ func TestAvailableStudents(t *testing.T) {
 	}
 }
 
-func TestAdminCancelInvitation(t *testing.T) {
+func TestWithdrawInvitation(t *testing.T) {
 	f, _ := invitedPair(t)
 	inv := f.invitationOf("A")
-	path := sessionPath(f.sessionID, "invitations", fmt.Sprint(inv["id"]), "admin-cancel")
+	path := sessionPath(f.sessionID, "invitations", fmt.Sprint(inv["id"]), "withdraw")
 	mailBefore := len(f.mailTo(f.studentEmail(f.studentID("A"))))
 
 	f.admin(http.MethodPost, path, nil).status(http.StatusOK)
-	if f.statusOf("A") != "admin_cancelled" || f.hasTimer(toInt64(inv["id"])) {
-		t.Fatal("invitation not admin-cancelled")
+	if f.statusOf("A") != "withdrawn" || f.hasTimer(toInt64(inv["id"])) {
+		t.Fatal("invitation not withdrawn")
 	}
 	if n := len(f.mailTo(f.studentEmail(f.studentID("A")))) - mailBefore; n != 1 {
 		t.Fatalf("sent %d cancellation emails, want 1", n)
 	}
 
-	// Admin cancel does not invite a replacement.
+	// Withdrawing does not invite a replacement.
 	if n := len(f.invitationRows()); n != 2 {
 		t.Fatalf("%d invitations, want 2", n)
 	}
 
-	f.admin(http.MethodPost, path, nil).wantError(http.StatusBadRequest, "Cannot cancel — invitation is already admin_cancelled")
-	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", "999", "admin-cancel"), nil).wantError(http.StatusNotFound, "Invitation not found")
+	f.admin(http.MethodPost, path, nil).wantError(http.StatusBadRequest, "Cannot withdraw — invitation is already withdrawn")
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", "999", "withdraw"), nil).wantError(http.StatusNotFound, "Invitation not found")
 
 	// An invitation of another session is not found through this session.
 	other := f.session("2030-06-10", 0)
 	otherInv := f.invitation(other, f.studentID("C"), f.timeslots[0], f.assign(other, f.instructor("Other")), 0, "invited")
-	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(otherInv), "admin-cancel"), nil).
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(otherInv), "withdraw"), nil).
 		wantError(http.StatusNotFound, "Invitation not found")
 	if st := f.row("SELECT status FROM invitations WHERE id = ?", otherInv)["status"]; st != "invited" {
 		t.Fatalf("other session's invitation status = %v, want invited", st)
 	}
 }
 
-func TestAdminCancelUnsentInvitationSendsNoEmail(t *testing.T) {
+// An unsent invitation only exists in the plan: withdrawing it deletes it, without an email,
+// and the session left without invitations goes back to draft.
+func TestWithdrawScheduledInvitationDeletesIt(t *testing.T) {
 	f := newScheduleFixture(t, []string{"18:00"}, 1)
 	f.student("A", f.groupIn("Juniors", 100))
 	f.generate().status(http.StatusOK)
-	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(f.invitationOf("A")["id"]), "admin-cancel"), nil).status(http.StatusOK)
+
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(f.invitationOf("A")["id"]), "withdraw"), nil).status(http.StatusOK)
+	if n := len(f.invitationRows()); n != 0 {
+		t.Fatalf("%d invitations left, want 0", n)
+	}
+	if st := f.sessionStatus(f.sessionID); st != "draft" {
+		t.Fatalf("session status = %s, want draft", st)
+	}
 	if len(f.sentMail()) != 0 {
-		t.Fatal("cancelling an unsent invitation emailed the student")
+		t.Fatal("withdrawing an unsent invitation emailed the student")
 	}
 }
 
@@ -596,7 +605,7 @@ func TestAutoScheduleSlot(t *testing.T) {
 	f.admin(http.MethodPost, path, map[string]any{"timeslot_id": a["timeslot_id"], "instructor_id": 999}).
 		wantError(http.StatusBadRequest, "Instructor is not assigned to this session")
 
-	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(a["id"]), "admin-cancel"), nil).status(http.StatusOK)
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(a["id"]), "withdraw"), nil).status(http.StatusOK)
 	if res := f.admin(http.MethodPost, path, body).status(http.StatusOK).object(); res["replaced"] != true {
 		t.Fatalf("response = %v, want replaced", res)
 	}
@@ -665,7 +674,7 @@ func TestCancelAndReactivateSession(t *testing.T) {
 	f, g := invitedPair(t)
 	f.invitationAction("A", "confirm", map[string]any{}).status(http.StatusOK)
 
-	// An unsent scheduled invitation is cancelled without an email.
+	// An unsent scheduled invitation is deleted without an email.
 	unsent := f.student("E", g)
 	f.invitation(f.sessionID, unsent, f.timeslots[0], f.slots[0], 0, "scheduled")
 	mailBefore := map[string]int{}
@@ -684,10 +693,13 @@ func TestCancelAndReactivateSession(t *testing.T) {
 	if res["cancelled_invitations"] != 2.0 {
 		t.Fatalf("cancel = %v", res)
 	}
-	for _, n := range []string{"A", "B", "E"} {
-		if st := f.statusOf(n); st != "admin_cancelled" {
+	for _, n := range []string{"A", "B"} {
+		if st := f.statusOf(n); st != "withdrawn" {
 			t.Errorf("%s status = %s", n, st)
 		}
+	}
+	if len(f.rows("SELECT 1 FROM invitations WHERE student_id = ?", unsent)) != 0 {
+		t.Error("E's unsent invitation was not deleted")
 	}
 	for n, want := range map[string]int{"A": 1, "B": 1, "E": 0} {
 		if got := len(f.mailTo(f.studentEmail(f.studentID(n)))) - mailBefore[n]; got != want {
@@ -741,8 +753,8 @@ func TestSessionRoutesRejectBadInput(t *testing.T) {
 		notFound("POST", "/api/sessions/x/invitations", nil, "Training session not found"),
 		notFound("DELETE", p("/api/sessions/x/invitations/%d", inv), nil, "Training session not found"),
 		notFound("DELETE", p("/api/sessions/%d/invitations/x", se), nil, "Invitation not found"),
-		notFound("POST", p("/api/sessions/x/invitations/%d/admin-cancel", inv), nil, "Training session not found"),
-		notFound("POST", p("/api/sessions/%d/invitations/x/admin-cancel", se), nil, "Invitation not found"),
+		notFound("POST", p("/api/sessions/x/invitations/%d/withdraw", inv), nil, "Training session not found"),
+		notFound("POST", p("/api/sessions/%d/invitations/x/withdraw", se), nil, "Invitation not found"),
 		notFound("POST", "/api/sessions/x/auto-schedule-slot", nil, "Training session not found"),
 		notFound("POST", "/api/sessions/x/cancel", nil, "Training session not found"),
 		notFound("POST", "/api/sessions/x/reactivate", nil, "Training session not found"),

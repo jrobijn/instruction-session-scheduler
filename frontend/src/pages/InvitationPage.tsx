@@ -121,7 +121,7 @@ export default function InvitationPage() {
   const closedMessages: Record<string, string> = {
     expired: t.invitationExpiredMsg,
     invalidated: t.invitationInvalidatedMsg,
-    admin_cancelled: t.invitationWithdrawnMsg,
+    withdrawn: t.invitationWithdrawnMsg,
   };
   const closedMessage = !actionDone ? closedMessages[invitation.status] : undefined;
   const needsDiscipline = disciplines.length > 1 && !selectedDiscipline;

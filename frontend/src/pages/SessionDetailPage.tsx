@@ -87,7 +87,7 @@ function formatDate(dateStr: string) {
   return d.toLocaleDateString(getLocale() === 'nl' ? 'nl-NL' : 'en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 }
 
-const INACTIVE_STATUSES = ['declined', 'expired', 'invalidated', 'cancelled', 'admin_cancelled'];
+const INACTIVE_STATUSES = ['declined', 'expired', 'invalidated', 'cancelled', 'withdrawn'];
 
 interface InstructorPickerProps {
   title?: string;
@@ -284,7 +284,7 @@ export default function SessionDetailPage() {
     const activeInvs = session?.invitations.filter(
       inv => inv.instructor_id === instructorId &&
         inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' &&
-        inv.status !== 'cancelled' && inv.status !== 'admin_cancelled'
+        inv.status !== 'cancelled' && inv.status !== 'withdrawn'
     ) || [];
     const sentInvs = activeInvs.filter(inv => inv.status === 'invited' || inv.status === 'confirmed');
     if (sentInvs.length > 0) {
@@ -379,11 +379,11 @@ export default function SessionDetailPage() {
     }
   };
 
-  const adminCancelInvitation = async (inv: Invitation) => {
-    const message = inv.status === 'email_failed' ? t.confirmAdminCancelUnsent : t.confirmAdminCancel;
-    if (!await confirm({ title: t.adminCancelInvitation, message, confirmLabel: t.adminCancelInvitation, danger: true })) return;
+  const withdrawInvitation = async (inv: Invitation) => {
+    const message = inv.status === 'email_failed' ? t.confirmWithdrawUnsent : t.confirmWithdraw;
+    if (!await confirm({ title: t.withdrawInvitation, message, confirmLabel: t.withdrawInvitation, danger: true })) return;
     try {
-      await api.adminCancelInvitation(Number(id), inv.id);
+      await api.withdrawInvitation(Number(id), inv.id);
       load();
     } catch (err: any) {
       toast(err.message);
@@ -478,7 +478,7 @@ export default function SessionDetailPage() {
   const confirmed = session.invitations.filter(i => i.status === 'confirmed').length;
   const declined = session.invitations.filter(i => i.status === 'declined').length;
   const cancelled = session.invitations.filter(i => i.status === 'cancelled').length;
-  const adminCancelled = session.invitations.filter(i => i.status === 'admin_cancelled').length;
+  const withdrawn = session.invitations.filter(i => i.status === 'withdrawn').length;
   const expired = session.invitations.filter(i => i.status === 'expired').length;
   const invalidated = session.invitations.filter(i => i.status === 'invalidated').length;
   const invited = session.invitations.filter(i => i.status === 'invited').length;
@@ -491,7 +491,7 @@ export default function SessionDetailPage() {
     scheduleGrid[ts.id] = {};
   }
   for (const inv of session.invitations) {
-    if (inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' && inv.status !== 'cancelled' && inv.status !== 'admin_cancelled') {
+    if (inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' && inv.status !== 'cancelled' && inv.status !== 'withdrawn') {
       scheduleGrid[inv.timeslot_id] ??= {};
       scheduleGrid[inv.timeslot_id][inv.instructor_id] = inv;
     }
@@ -529,7 +529,7 @@ export default function SessionDetailPage() {
         entries.push({ timeslotId: ts.id, instructorId: instr.id, startTime: ts.start_time, instructorName: instrName, invitation: inv, empty: false });
       }
       // If no active (non-declined/expired) invitation occupies this slot, add an empty row
-      const hasActive = slotInvitations.some(inv => inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' && inv.status !== 'cancelled' && inv.status !== 'admin_cancelled');
+      const hasActive = slotInvitations.some(inv => inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' && inv.status !== 'cancelled' && inv.status !== 'withdrawn');
       if (!hasActive) {
         entries.push({ timeslotId: ts.id, instructorId: instr.id, startTime: ts.start_time, instructorName: instrName, invitation: null, empty: true });
       }
@@ -1011,7 +1011,7 @@ export default function SessionDetailPage() {
               {emailFailed > 0 && <Badge tone="danger" icon={false}>{t.summaryEmailFailed(emailFailed)}</Badge>}
               <Badge tone="danger" icon={false}>{t.summaryDeclined(declined)}</Badge>
               {cancelled > 0 && <Badge tone="danger" icon={false}>{t.summaryCancelled(cancelled)}</Badge>}
-              {adminCancelled > 0 && <Badge tone="danger" icon={false}>{t.summaryWithdrawn(adminCancelled)}</Badge>}
+              {withdrawn > 0 && <Badge tone="danger" icon={false}>{t.summaryWithdrawn(withdrawn)}</Badge>}
               {expired > 0 && <Badge tone="danger" icon={false}>{t.summaryExpired(expired)}</Badge>}
               {invalidated > 0 && <Badge tone="danger" icon={false}>{t.summaryInvalidated(invalidated)}</Badge>}
             </Row>
@@ -1097,8 +1097,8 @@ export default function SessionDetailPage() {
                                 <Button variant="ghost" size="sm" icon={<X />} aria-label={t.remove} onClick={() => removeInvitation(inv.id)} />
                               </Tooltip>
                             ) : (
-                              <Tooltip content={t.adminCancelInvitation}>
-                                <Button variant="ghost" size="sm" icon={<Ban />} aria-label={t.adminCancelInvitation} onClick={() => adminCancelInvitation(inv)} />
+                              <Tooltip content={t.withdrawInvitation}>
+                                <Button variant="ghost" size="sm" icon={<Ban />} aria-label={t.withdrawInvitation} onClick={() => withdrawInvitation(inv)} />
                               </Tooltip>
                             ))}
                           </Row>

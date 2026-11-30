@@ -164,7 +164,7 @@ func TestMigrateMovesInviteNextToStudents(t *testing.T) {
 	}
 }
 
-func TestMigrateAddsEmailFailedStatus(t *testing.T) {
+func TestMigrateInvitationStatuses(t *testing.T) {
 	d, _ := openTemp(t)
 	ctx := context.Background()
 	provider, err := goose.NewProvider(goose.DialectSQLite3, d.DB.DB, migrations())
@@ -183,6 +183,7 @@ func TestMigrateAddsEmailFailedStatus(t *testing.T) {
 		"INSERT INTO session_slots (id, session_id, instructor_id) VALUES (1, 1, 1)",
 		"INSERT INTO students (id, first_name, last_name, email) VALUES (1, 'A', 'X', 'a@example.com')",
 		"INSERT INTO invitations (id, session_id, student_id, timeslot_id, slot_id, token, status, email_sent) VALUES (7, 1, 1, 1, 1, 'tok', 'invited', 1)",
+		"INSERT INTO invitations (id, session_id, student_id, timeslot_id, slot_id, token, status, email_sent) VALUES (8, 1, 1, 1, 1, 'tok8', 'admin_cancelled', 1)",
 		"INSERT INTO notifications (type, invitation_id, session_id, session_date) VALUES ('invitation_confirmed', 7, 1, '2030-01-07')",
 	} {
 		if _, err := d.Exec(q); err != nil {
@@ -199,6 +200,14 @@ func TestMigrateAddsEmailFailedStatus(t *testing.T) {
 		t.Fatalf("email_failed refused: %v", err)
 	}
 
+	var status string
+	if err := d.QueryRow("SELECT status FROM invitations WHERE id = 8").Scan(&status); err != nil || status != "withdrawn" {
+		t.Fatalf("admin_cancelled became %q (%v), want withdrawn", status, err)
+	}
+	if _, err := d.Exec("UPDATE invitations SET status = 'admin_cancelled' WHERE id = 8"); err == nil {
+		t.Fatal("admin_cancelled still allowed")
+	}
+
 	var notifications int
 	if err := d.QueryRow("SELECT COUNT(*) FROM notifications WHERE invitation_id = 7").Scan(&notifications); err != nil || notifications != 1 {
 		t.Fatalf("%d notifications for the invitation (%v), want 1", notifications, err)
@@ -209,14 +218,16 @@ func TestMigrateAddsEmailFailedStatus(t *testing.T) {
 		t.Fatal("invitation for a missing session accepted: foreign keys are off")
 	}
 
-	// Down turns email_failed back into invited.
+	// Down turns email_failed back into invited, and withdrawn into admin_cancelled.
 	if _, err := provider.DownTo(ctx, 4); err != nil {
 		t.Fatal(err)
 	}
 
-	var status string
 	if err := d.QueryRow("SELECT status FROM invitations WHERE id = 7").Scan(&status); err != nil || status != "invited" {
 		t.Fatalf("after down, status = %q (%v), want invited", status, err)
+	}
+	if err := d.QueryRow("SELECT status FROM invitations WHERE id = 8").Scan(&status); err != nil || status != "admin_cancelled" {
+		t.Fatalf("after down, withdrawn invitation = %q (%v), want admin_cancelled", status, err)
 	}
 	if err := d.QueryRow("SELECT COUNT(*) FROM notifications WHERE invitation_id = 7").Scan(&notifications); err != nil || notifications != 1 {
 		t.Fatalf("after down, %d notifications for the invitation (%v), want 1", notifications, err)

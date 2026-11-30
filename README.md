@@ -152,7 +152,7 @@ After the group quotas are placed, a final pass fills any remaining empty slots 
 
 ### Auto-Replacement Algorithm
 
-When a student declines, cancels after confirming, or lets their invitation expire, the replacement algorithm (`findAndInviteReplacement`) finds a substitute. An admin can also fill an open spot this way with "auto-schedule slot"; cancelling an invitation as admin does not trigger a replacement by itself.
+When a student declines, cancels after confirming, or lets their invitation expire, the replacement algorithm (`findAndInviteReplacement`) finds a substitute. An admin can also fill an open spot this way with "auto-schedule slot"; withdrawing an invitation as admin does not trigger a replacement by itself.
 
 1. **Eligibility**: candidates must pass the same eligibility filters as for generating a schedule, and allow the spot's timeslot
 2. **Same-group preference**: first tries the same group as the original invitation, in that group's queue order. A candidate whose buddy is already invited to the session goes first. For a spot that held a manually-added invitation (no group), this step uses the whole queue.
@@ -164,7 +164,7 @@ When a student declines, cancels after confirming, or lets their invitation expi
 
 There is no stored priority number; the queue is derived from invitation history, so it needs no manual upkeep.
 
-- A student's **last turn** is the date of the latest session they have a `scheduled`, `invited`, `email_failed` or `confirmed` invitation for. Declined, expired and (admin-)cancelled invitations do not count, and regenerating a schedule simply deletes the old invitations — so no reversal bookkeeping is needed.
+- A student's **last turn** is the date of the latest session they have a `scheduled`, `invited`, `email_failed` or `confirmed` invitation for. Declined, expired, cancelled and withdrawn invitations do not count, and regenerating a schedule simply deletes the old invitations — so no reversal bookkeeping is needed.
 - Students who waited longest go first; never-invited students go to the front.
 - **New members / reactivated members / after a cooldown** (per-group settings): the moments a student joined a group (`joined_at`), was reactivated (`reactivated_at`) and ended a cooldown (`cooldown_until`) are always stored. For each setting set to *Back of the queue*, that moment counts like a last turn (the student is ordered by the latest of them); with *By invitation history* it is ignored. Settings are applied at query time, so changing one immediately re-orders affected members — existing invitations are never changed. Removing a cooldown early ends it now instead of erasing it, so it still counts.
 - **Invite next** (Group detail page → member actions): moves a member to the front until they receive a counted invitation. If that invitation is declined or cancelled, the override stays active.

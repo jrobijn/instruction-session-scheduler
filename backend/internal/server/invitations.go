@@ -440,7 +440,7 @@ func (t *txn) markInvitationEmailFailed(invitationID int64) error {
 		return nil
 	}
 
-	// email_sent = 0: withdrawing it later sends no cancellation email.
+	// email_sent = 0: withdrawing it later sends no withdrawal email.
 	if _, err := t.q.Exec("UPDATE invitations SET status = 'email_failed', email_sent = 0 WHERE id = ?", invitationID); err != nil {
 		return err
 	}
@@ -455,10 +455,12 @@ func (t *txn) markInvitationEmailFailed(invitationID int64) error {
 	return nil
 }
 
-// adminCancelInvitation cancels an invitation on the admin's behalf and, if the invitation
-// was emailed, tells the student. Session-wide broadcasts are left to the caller, which may
-// cancel several.
-func (t *txn) adminCancelInvitation(invitationID int64) error {
+// withdrawInvitation takes an active invitation out of its session on the admin's behalf. One
+// that isn't sent yet (scheduled) only exists in the plan, so it is deleted, and a session
+// left without invitations goes back to draft. Any other gets the status withdrawn and, if
+// it was emailed, the student is told. Session-wide broadcasts are left to the caller, which
+// may withdraw several.
+func (t *txn) withdrawInvitation(invitationID int64) error {
 	inv, found, err := invitationByID(t.q, invitationID)
 	if err != nil {
 		return err
@@ -467,7 +469,16 @@ func (t *txn) adminCancelInvitation(invitationID int64) error {
 		return fmt.Errorf("invitation %d not found", invitationID)
 	}
 
-	if _, err := t.q.Exec("UPDATE invitations SET status = 'admin_cancelled', responded_at = datetime('now') WHERE id = ?", inv.ID); err != nil {
+	if inv.Status == "scheduled" {
+		if _, err := t.q.Exec("DELETE FROM invitations WHERE id = ?", inv.ID); err != nil {
+			return err
+		}
+
+		_, err := t.q.Exec("UPDATE training_sessions SET status = 'draft' WHERE id = ? AND status = 'scheduled' AND NOT EXISTS (SELECT 1 FROM invitations WHERE session_id = ?)", inv.SessionID, inv.SessionID)
+		return err
+	}
+
+	if _, err := t.q.Exec("UPDATE invitations SET status = 'withdrawn', responded_at = datetime('now') WHERE id = ?", inv.ID); err != nil {
 		return err
 	}
 
@@ -478,9 +489,9 @@ func (t *txn) adminCancelInvitation(invitationID int64) error {
 	}
 	t.afterCommit(func(s *Server) {
 		s.cancelInvitationExpiry(inv.ID)
-		s.broadcastInvitation(inv.Token, "admin_cancelled")
+		s.broadcastInvitation(inv.Token, "withdrawn")
 		if inv.EmailSent != 0 {
-			s.mailer.SendAdminCancellation(params)
+			s.mailer.SendWithdrawal(params)
 		}
 	})
 

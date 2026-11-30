@@ -177,11 +177,11 @@ func (m *Mailer) SendCancellation(p SessionParams) {
 		stripHTML(f(s.CancellationBody, p.ClubName)), "📧 [Cancellation Email Preview]")
 }
 
-func (m *Mailer) SendAdminCancellation(p SessionParams) {
+func (m *Mailer) SendWithdrawal(p SessionParams) {
 	locale := orEN(p.Locale)
 	s := For(locale)
-	m.sendCancellationLike(p, f(s.AdminCancellationSubject, p.ClubName), f(s.AdminCancellationBody, html.EscapeString(p.ClubName)),
-		stripHTML(f(s.AdminCancellationBody, p.ClubName)), "📧 [Admin Cancellation Email Preview]")
+	m.sendCancellationLike(p, f(s.WithdrawalSubject, p.ClubName), f(s.WithdrawalBody, html.EscapeString(p.ClubName)),
+		stripHTML(f(s.WithdrawalBody, p.ClubName)), "📧 [Withdrawal Email Preview]")
 }
 
 func (m *Mailer) sendCancellationLike(p SessionParams, subject, bodyHTML, bodyText, previewLabel string) {

@@ -19,7 +19,7 @@ const invitationStatus: Record<string, { tone: Tone; icon?: ReactNode }> = {
   confirmed: { tone: 'success' },
   declined: { tone: 'danger' },
   cancelled: { tone: 'danger' },
-  admin_cancelled: { tone: 'danger' },
+  withdrawn: { tone: 'danger' },
   expired: { tone: 'danger', icon: <Timer /> },
   invalidated: { tone: 'danger', icon: <Timer /> },
 };
