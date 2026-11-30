@@ -1,11 +1,5 @@
-// Package queue defines the invite queue: the order in which students get a turn.
-//
-// LoadMembers loads every student in the queue with what all queue users need: who they are,
-// what eligibility looks at, their group and their standing (queue state and position). The
-// standing is computed in SQL (queue.sql); only breaking ties between equal positions is done
-// in Go (sortMembers), with a seeded hash SQLite can't compute.
-//
-// Who gets which spot, given the queue, is decided by package scheduling.
+// Package queue defines the invite queue: the order in which students get a turn. Positions
+// are computed in SQL (queue.sql); ties are broken in Go with a seeded hash.
 package queue
 
 import (
@@ -22,8 +16,7 @@ import (
 //go:embed queue.sql
 var membersQuery string
 
-// Member is a student in the queue: a row of queue.sql. The JSON tags are those of API
-// responses that embed it.
+// Member is a row of queue.sql. API responses embed it.
 type Member struct {
 	ID            int64   `db:"id" json:"id"`
 	FirstName     string  `db:"first_name" json:"first_name"`
@@ -42,9 +35,8 @@ type Member struct {
 	QueuePosition          int64   `db:"queue_position" json:"-"`
 }
 
-// LoadMembers returns every student in the queue (non-deleted and in a group), in queue order
-// with ties broken by seed (see sortMembers). It is the only way to load queue data, so every
-// caller gets every column. A column of queue.sql without a field in Member fails the scan.
+// LoadMembers returns every non-deleted student in a group, in queue order with ties broken by
+// seed. It is the only way to load queue data.
 func LoadMembers(q db.Querier, seed int64) ([]Member, error) {
 	members, err := db.Many[Member](q, membersQuery)
 	if err != nil {
@@ -55,8 +47,7 @@ func LoadMembers(q db.Querier, seed int64) ([]Member, error) {
 	return members, nil
 }
 
-// sortMembers puts members in queue order (by queue_position). Ties are shuffled by seed: the
-// order is stable per (seed, student) but different for each seed. The scheduler seeds with the
+// sortMembers sorts by queue_position, shuffling ties by seed. The scheduler seeds with the
 // session id, so regenerating a session keeps its order.
 func sortMembers(members []Member, seed int64) {
 	hashes := make(map[int64]uint32, len(members))

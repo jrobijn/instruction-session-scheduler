@@ -23,7 +23,7 @@ type Student struct {
 	CooldownUntil *string `db:"cooldown_until" json:"cooldown_until"`
 }
 
-// getStudent loads the (non-deleted) student with the given id, reporting whether there is one.
+// getStudent loads a non-deleted student.
 func (s *Server) getStudent(id int64) (Student, bool, error) {
 	return db.One[Student](s.db, `
 		SELECT id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until
@@ -31,12 +31,11 @@ func (s *Server) getStudent(id int64) (Student, bool, error) {
 		WHERE id = ? AND deleted_at IS NULL`, id)
 }
 
-// everyDay is the preferred_days value for a student available on every weekday; it matches
-// the students.preferred_days column default.
+// everyDay is the default preferred_days: every weekday.
 const everyDay = "0|1|2|3|4|5|6"
 
-// StudentListItem is a student in the students list, with their group, buddy group and
-// attendance. Attendance is counted from confirmed invitations to completed sessions.
+// StudentListItem is a student in the students list. Attendance counts confirmed invitations
+// to completed sessions.
 type StudentListItem struct {
 	Student
 	Group            *StudentGroup `json:"group"`
@@ -194,10 +193,10 @@ func (s *Server) studentRoutes() {
 		}
 
 		type invitation struct {
-			ID          int64  `db:"id" json:"id"`
-			Status      string `db:"status" json:"status"`
-			SessionDate string `db:"session_date" json:"session_date"`
-			StartTime   string `db:"start_time" json:"start_time"`
+			ID          int64            `db:"id" json:"id"`
+			Status      InvitationStatus `db:"status" json:"status"`
+			SessionDate string           `db:"session_date" json:"session_date"`
+			StartTime   string           `db:"start_time" json:"start_time"`
 		}
 
 		invitations, err := db.Many[invitation](s.db, `
@@ -233,15 +232,15 @@ func (s *Server) studentRoutes() {
 		}
 
 		type historyEntry struct {
-			ID             int64   `db:"id" json:"id"`
-			Status         string  `db:"status" json:"status"`
-			InvitedAt      string  `db:"invited_at" json:"invited_at"`
-			RespondedAt    *string `db:"responded_at" json:"responded_at"`
-			SessionDate    string  `db:"session_date" json:"session_date"`
-			StartTime      string  `db:"start_time" json:"start_time"`
-			DisciplineName *string `db:"discipline_name" json:"discipline_name"`
-			GroupName      *string `db:"group_name" json:"group_name"`
-			GroupColor     *string `db:"group_color" json:"group_color"`
+			ID             int64            `db:"id" json:"id"`
+			Status         InvitationStatus `db:"status" json:"status"`
+			InvitedAt      string           `db:"invited_at" json:"invited_at"`
+			RespondedAt    *string          `db:"responded_at" json:"responded_at"`
+			SessionDate    string           `db:"session_date" json:"session_date"`
+			StartTime      string           `db:"start_time" json:"start_time"`
+			DisciplineName *string          `db:"discipline_name" json:"discipline_name"`
+			GroupName      *string          `db:"group_name" json:"group_name"`
+			GroupColor     *string          `db:"group_color" json:"group_color"`
 		}
 
 		invitations, err := db.Many[historyEntry](s.db, `
@@ -400,8 +399,7 @@ func (s *Server) studentRoutes() {
 			return nil
 		}
 
-		// Open invitations for sessions that haven't taken place are withdrawn, as if the admin
-		// withdrew each one; completed sessions are history and stay as they are.
+		// Withdraw open invitations to sessions not yet completed.
 		open, err := db.Many[struct {
 			ID        int64 `db:"id"`
 			SessionID int64 `db:"session_id"`
@@ -714,8 +712,7 @@ func (s *Server) studentRoutes() {
 		return nil
 	})
 
-	// Toggle "invite next": the student jumps their group's queue until they get a counted
-	// invitation.
+	// "Invite next": the student jumps their group's queue until they get a counted invitation.
 	s.adminRoute("PUT /api/students/{id}/invite-next", func(w http.ResponseWriter, r *http.Request) error {
 		id, ok := pathID(r, "id")
 		if !ok {

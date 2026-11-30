@@ -17,8 +17,7 @@ import (
 	"time"
 )
 
-// send delivers one email over its own SMTP connection. Calls are serialized, so a burst
-// of emails never opens parallel connections to the server.
+// send delivers one email over its own SMTP connection; calls are serialized.
 func (m *Mailer) send(toRaw, subject, text, htmlBody string) error {
 	fromRaw := m.cfg.From
 	if fromRaw == "" {
@@ -82,9 +81,8 @@ func (m *Mailer) send(toRaw, subject, text, htmlBody string) error {
 	return nil
 }
 
-// buildMessage takes parsed addresses so the From and To headers are always well-formed:
-// mail.Address.String() quotes or RFC 2047-encodes the display name as needed, and
-// ParseAddress has already rejected anything with CR/LF that could inject headers.
+// buildMessage takes parsed addresses so the From and To headers can't inject headers and
+// display names are encoded.
 func buildMessage(from, to *mail.Address, subject, text, htmlBody string) ([]byte, error) {
 	var b strings.Builder
 	mw := multipart.NewWriter(&b)
@@ -126,9 +124,7 @@ func buildMessage(from, to *mail.Address, subject, text, htmlBody string) ([]byt
 	return []byte(b.String()), nil
 }
 
-// tlsConfig uses Go's default TLS settings (TLS 1.2 and newer, Go's default cipher suites);
-// the club's mail server negotiates TLS 1.2 with ECDHE and AES-GCM. The backend README shows
-// how to see what the server negotiates.
+// tlsConfig uses Go's defaults, which the club's mail server accepts (see the backend README).
 func (m *Mailer) tlsConfig() *tls.Config {
 	return &tls.Config{ServerName: m.cfg.Host, RootCAs: m.rootCAs}
 }

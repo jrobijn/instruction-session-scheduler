@@ -1,23 +1,14 @@
-// Package scheduling decides who is invited to a session and in which timeslot. It does no I/O:
-// the caller loads the queue and timetable and writes the invitations (see
-// server.handleGenerateSchedule and server.findAndInviteReplacement).
-//
+// Package scheduling decides who is invited to a session and in which timeslot, without I/O.
 // Generate fills a whole session; PickReplacement fills one spot that was given up.
 //
-// Generate works in two stages:
+// Generate first selects students: each group takes its quota (AllocateSlots) from the front
+// of its queue. Then it places them in timeslots, those with timeslot preferences first; a
+// student who can't be placed is replaced by the next in their group. Spots still free go to
+// the remaining students of any group (overflow).
 //
-//  1. Selection: each group gets its quota of slots (AllocateSlots) and takes that many
-//     students from the front of its queue, pulling buddies up along the way
-//     (selectWithBuddies, where Input.TakesAlong allows).
-//  2. Placement: the selected students are matched to timeslots (matcher), those with
-//     timeslot preferences first. A student who can't be placed is replaced by the next in
-//     their group's queue. Spots still free after that go to the remaining students of any
-//     group (overflow).
-//
-// Buddies come in twice, for two different questions. Who gets a spot: a student pulls up
-// only buddies TakesAlong allows, as that gives them a spot of the student's group. Where
-// students sit: a placed student goes near any buddy who got a spot, whatever their group,
-// as that takes nobody's spot.
+// Buddies matter twice. A selected student pulls up the buddies TakesAlong allows, giving them
+// a spot of the student's group. And a placed student goes near any buddy who got a spot,
+// whatever their group.
 //
 // Iteration orders are deterministic on purpose: they decide who gets moved or placed.
 package scheduling
@@ -33,37 +24,20 @@ import (
 
 // Input is everything Generate needs.
 type Input struct {
-	// Queue is everyone who can be invited, in queue order.
-	Queue []queue.Member
-
-	// Groups are the timetable's groups in their configured order, with their quotas (see
-	// AllocateSlots).
-	Groups []Group
-
-	// Timeslots are the timetable's timeslots, earliest first, with the number of free spots
-	// in each.
-	Timeslots []Timeslot
-
-	// Allows reports whether a student may take a timeslot (by id).
-	Allows func(studentID, timeslotID int64) bool
-
-	// Buddies lists each student's buddies.
-	Buddies Buddies
-
-	// TakesAlong reports whether a student may pull up a buddy (by id) within their group's
-	// quota: that gives the buddy a spot of the student's group.
-	TakesAlong func(studentID, buddyID int64) bool
-
-	// Seed makes the overflow picks reproducible: the same seed gives the same picks.
-	Seed int64
+	Queue      []queue.Member // in queue order
+	Groups     []Group        // in configured order, with Slots set
+	Timeslots  []Timeslot     // earliest first
+	Allows     func(studentID, timeslotID int64) bool
+	Buddies    Buddies
+	TakesAlong func(studentID, buddyID int64) bool // may the student pull up this buddy
+	Seed       int64                               // for the overflow picks
 }
 
-// Buddies lists, per student, the other members of their buddy group (a student is in at
-// most one), in the order they were added: the order matters, as the first that applies wins
-// (the buddy a student is placed near, or who pulls them up).
+// Buddies lists, per student, the other members of their buddy group in the order they were
+// added. Where several buddies apply, the first wins.
 type Buddies map[int64][]int64
 
-// Group is a timetable group: its share of the spots and the number of slots that gives it.
+// Group is a timetable group with its share of the spots.
 type Group struct {
 	ID         int64
 	Percentage float64
@@ -80,26 +54,19 @@ type Timeslot struct {
 type Placement struct {
 	Member   queue.Member
 	Timeslot int   // index into Input.Timeslots
-	GroupID  int64 // the group whose quota (or overflow pick) the student was placed in
+	GroupID  int64 // the group whose quota or overflow pick they took
 
 	// Rank is the student's position among the Considered candidates, 1 first: in their
-	// group's queue, or in overflow among all overflow candidates.
+	// group's queue, or among all overflow candidates.
 	Rank, Considered int
 
-	// PulledUpBy is the buddy who pulled the student up within their group's quota, if any
-	// (Input.TakesAlong).
-	PulledUpBy *queue.Member
-
-	// PlacedNear is the placed buddy the student was placed near, if any: from any group, and
-	// not necessarily the one who pulled them up.
-	PlacedNear *queue.Member
-
-	// Overflow is set when the student was placed beyond the group quotas.
-	Overflow bool
+	PulledUpBy *queue.Member // the buddy who pulled them up, if any
+	PlacedNear *queue.Member // the buddy they were placed near, if any
+	Overflow   bool          // placed beyond the group quotas
 }
 
-// AllocateSlots returns groups with Slots set: each group's percentage of available,
-// rounded down, plus one extra each for the first groups until all are allocated.
+// AllocateSlots returns groups with Slots set: each group's percentage of available, rounded
+// down, with the remainder handed out one by one from the first group.
 func AllocateSlots(available int, groups []Group) []Group {
 	out := slices.Clone(groups)
 	allocated := 0
@@ -118,13 +85,8 @@ func AllocateSlots(available int, groups []Group) []Group {
 
 // Result is what Generate decided.
 type Result struct {
-	// Placements are in the order they were made.
-	Placements []Placement
-
-	// Skipped are the students who were up for a spot (selected, or tried in overflow) but
-	// could not be placed: none of the timeslots they allow had room, even after moving others.
-	// They are in the order they were tried.
-	Skipped []queue.Member
+	Placements []Placement    // in the order they were made
+	Skipped    []queue.Member // up for a spot but unplaceable, in the order they were tried
 }
 
 // Generate places students in timeslots; see the package documentation.
@@ -154,7 +116,7 @@ func Generate(in Input) Result {
 		return m.place(sid)
 	}
 
-	// ----- Selection: per group, the first Slots students, with buddies pulled up -----
+	// ----- Selection -----
 	byGroup := newPools(in.Queue)
 	chosen := map[int64]*Placement{} // how each student up for placement was chosen
 	choose := func(st queue.Member, groupID int64, pulledUpBy *queue.Member) {
@@ -181,8 +143,7 @@ func Generate(in Input) Result {
 		queueIndex[st.ID] = i
 	}
 
-	// Selection added students group by group, with pulled-up buddies right after the student
-	// who pulled them up; placement must go by queue position instead.
+	// Selection added students group by group; placement goes by queue position.
 	byQueue := func(list []queue.Member) {
 		slices.SortFunc(list, func(a, b queue.Member) int { return cmp.Compare(queueIndex[a.ID], queueIndex[b.ID]) })
 	}
@@ -247,8 +208,8 @@ func Generate(in Input) Result {
 		}
 	}
 
-	// Phase 3 (overflow): remaining spots go to students of any group not tried yet. Each pick
-	// chooses a group at random (weighted by percentage) and tries its first candidate.
+	// Phase 3 (overflow): each pick takes the first untried student of a random group,
+	// weighted by percentage.
 	var overflowCandidates []queue.Member
 	for _, st := range in.Queue {
 		if _, isPlaced := m.placed[st.ID]; !isPlaced && !unplaceable[st.ID] {

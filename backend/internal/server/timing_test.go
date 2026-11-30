@@ -101,7 +101,7 @@ func TestEffectiveStatus(t *testing.T) {
 		mutate  func(*invitationTiming)
 		minutes float64
 		now     string
-		want    string
+		want    InvitationStatus
 	}{
 		{"within window", nil, 120, "2030-01-07 11:59:59", "invited"},
 		{"exactly at expiry", nil, 120, "2030-01-07 12:00:00", "invited"},

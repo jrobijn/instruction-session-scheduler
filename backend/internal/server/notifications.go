@@ -9,16 +9,27 @@ import (
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/httpx"
 )
 
+type NotificationType string
+
+const (
+	NotificationInvitationConfirmed NotificationType = "invitation_confirmed"
+	NotificationInvitationDeclined  NotificationType = "invitation_declined"
+	NotificationInvitationCancelled NotificationType = "invitation_cancelled"
+	NotificationInvitationExpired   NotificationType = "invitation_expired"
+	NotificationSessionFull         NotificationType = "session_full"
+	NotificationSessionNoLongerFull NotificationType = "session_no_longer_full"
+)
+
 type Notification struct {
-	ID                int64   `db:"id" json:"id"`
-	Type              string  `db:"type" json:"type"`
-	InvitationID      *int64  `db:"invitation_id" json:"invitation_id"`
-	SessionID         *int64  `db:"session_id" json:"session_id"`
-	StudentName       string  `db:"student_name" json:"student_name"`
-	SessionDate       string  `db:"session_date" json:"session_date"`
-	TimeslotStartTime *string `db:"timeslot_start_time" json:"timeslot_start_time"`
-	Read              int64   `db:"read" json:"read"`
-	CreatedAt         string  `db:"created_at" json:"created_at"`
+	ID                int64            `db:"id" json:"id"`
+	Type              NotificationType `db:"type" json:"type"`
+	InvitationID      *int64           `db:"invitation_id" json:"invitation_id"`
+	SessionID         *int64           `db:"session_id" json:"session_id"`
+	StudentName       string           `db:"student_name" json:"student_name"`
+	SessionDate       string           `db:"session_date" json:"session_date"`
+	TimeslotStartTime *string          `db:"timeslot_start_time" json:"timeslot_start_time"`
+	Read              int64            `db:"read" json:"read"`
+	CreatedAt         string           `db:"created_at" json:"created_at"`
 }
 
 func (s *Server) notificationRoutes() {
@@ -105,19 +116,19 @@ func (s *Server) unreadCount() (int64, error) {
 }
 
 // notifyInvitation records a notification about a student's invitation, such as invitation_confirmed.
-func (s *Server) notifyInvitation(typ string, inv invitationDetails) {
+func (s *Server) notifyInvitation(typ NotificationType, inv invitationDetails) {
 	s.createNotification(typ, inv.ID, inv.SessionID, inv.StudentName, inv.SessionDate, inv.StartTime)
 }
 
 // notifySession records a notification about a whole session, such as session_full. It has no
 // invitation, student or timeslot, so those columns are NULL (student_name is empty).
-func (s *Server) notifySession(typ string, sessionID int64, sessionDate string) {
+func (s *Server) notifySession(typ NotificationType, sessionID int64, sessionDate string) {
 	s.createNotification(typ, nil, sessionID, "", sessionDate, nil)
 }
 
 // createNotification inserts a notification and broadcasts it to SSE listeners.
 // It logs instead of failing: notifications are a side effect of the caller's real work.
-func (s *Server) createNotification(typ string, invitationID any, sessionID int64, studentName, sessionDate string, startTime any) {
+func (s *Server) createNotification(typ NotificationType, invitationID any, sessionID int64, studentName, sessionDate string, startTime any) {
 	notification, err := db.Get[Notification](s.db, `
 		INSERT INTO notifications (type, invitation_id, session_id, student_name, session_date, timeslot_start_time)
 		VALUES (?, ?, ?, ?, ?, ?)

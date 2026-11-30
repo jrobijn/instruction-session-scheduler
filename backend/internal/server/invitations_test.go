@@ -417,8 +417,7 @@ func failedPair(t *testing.T) *scheduleFixture {
 	return f
 }
 
-// waitForStatus waits until the named student's invitation has the stored status: a failed
-// email is reported on another goroutine.
+// waitForStatus waits for a stored status that is set on another goroutine.
 func (f *scheduleFixture) waitForStatus(firstName, want string) {
 	f.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -646,8 +645,7 @@ func TestFailedInvitationEmailCounts(t *testing.T) {
 	wantCounts("B failed again", 1, 0)
 }
 
-// markSending puts the named student's invitation back to sending, as if its email were
-// still waiting to go out, without the expiry timer it doesn't have then.
+// markSending puts the student's invitation back to sending, without an expiry timer.
 func (f *scheduleFixture) markSending(firstName string) int64 {
 	f.t.Helper()
 	id := toInt64(f.invitationOf(firstName)["id"])
@@ -660,9 +658,7 @@ func (f *scheduleFixture) markSending(firstName string) int64 {
 	return id
 }
 
-// An invitation is sending until the mail server has accepted its email. Meanwhile the
-// student sees it as invited, and it doesn't expire: its expiry period starts once the email
-// has gone out.
+// A sending invitation looks invited to the student and doesn't expire until its email is out.
 func TestSendingInvitation(t *testing.T) {
 	f, _ := invitedPair(t)
 	if st := f.statusOf("A"); st != "invited" {
@@ -709,8 +705,7 @@ func TestSendingInvitation(t *testing.T) {
 	}
 }
 
-// A sending invitation whose slot starts can no longer be answered, and is invalidated as
-// soon as its email has gone out: its expiry timer fires at once.
+// A sending invitation whose slot started can't be answered, and is invalidated once sent.
 func TestSendingInvitationSlotStarts(t *testing.T) {
 	f, _ := invitedPair(t)
 	id := f.markSending("A")
@@ -733,8 +728,7 @@ func TestSendingInvitationSlotStarts(t *testing.T) {
 	}
 }
 
-// Rescheduling the expiry timers (after a settings change) leaves sending invitations
-// without one.
+// Rescheduling the expiry timers leaves sending invitations without one.
 func TestSendingInvitationHasNoTimer(t *testing.T) {
 	f, _ := invitedPair(t)
 	a := f.markSending("A")
@@ -747,8 +741,7 @@ func TestSendingInvitationHasNoTimer(t *testing.T) {
 	}
 }
 
-// The email may arrive before the server hears it was accepted, so a sending invitation can
-// be answered; the late news of the send leaves the answer alone.
+// A sending invitation can be answered; the later send result leaves the answer alone.
 func TestSendingInvitationCanBeAnswered(t *testing.T) {
 	f, _ := invitedPair(t)
 	a, b := f.markSending("A"), f.markSending("B")
@@ -762,8 +755,7 @@ func TestSendingInvitationCanBeAnswered(t *testing.T) {
 	}
 }
 
-// Withdrawing an invitation whose email is still waiting tells the student only once the
-// invitation email has gone out, and not at all if it fails.
+// Withdrawing while the email waits tells the student once it has gone out, never if it fails.
 func TestWithdrawWhileInvitationEmailWaits(t *testing.T) {
 	f, _ := invitedPair(t)
 	f.exec("UPDATE invitations SET status = 'sending'")

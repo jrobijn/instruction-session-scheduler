@@ -27,19 +27,12 @@ type Mailer struct {
 	cfg     Config
 	enabled bool
 
-	// sending allows one SMTP connection at a time, so a batch of invitations does not open
-	// parallel logins on the club's mail server.
+	// One SMTP connection at a time, so a batch doesn't open parallel logins on the mail server.
 	sending sync.Mutex
 
-	// capture, when set (tests), receives every email instead of it being sent or logged. An
-	// error it returns counts as a failed send.
-	capture func(to, subject, text, html string) error
-
-	// rootCAs, when set (tests), replaces the system roots for verifying the SMTP server.
-	rootCAs *x509.CertPool
-
-	// background counts the sends and callbacks still running; see Wait.
-	background sync.WaitGroup
+	capture    func(to, subject, text, html string) error // tests: see NewCapturing
+	rootCAs    *x509.CertPool                             // tests: replaces the system roots
+	background sync.WaitGroup                             // see Wait
 }
 
 func New(cfg Config) *Mailer {
@@ -51,20 +44,17 @@ func New(cfg Config) *Mailer {
 	return m
 }
 
-// NewCapturing returns a Mailer that hands every email to capture instead of sending or
-// logging it; an error capture returns counts as a failed send. It is meant for tests of
-// packages that send email.
+// NewCapturing returns a Mailer for tests that hands every email to capture instead of
+// sending it; an error from capture counts as a failed send.
 func NewCapturing(cfg Config, capture func(to, subject, text, html string) error) *Mailer {
 	return &Mailer{cfg: cfg, capture: capture}
 }
 
-// Wait blocks until every email handed to the mailer so far has been sent or has failed and
-// its callback has returned. Tests use it to see the outcome of the emails a request sent.
+// Wait blocks until every email so far has been sent or has failed and its callback returned.
 func (m *Mailer) Wait() {
 	m.background.Wait()
 }
 
-// inBackground runs f on its own goroutine, counted for Wait.
 func (m *Mailer) inBackground(f func()) {
 	m.background.Add(1)
 	go func() {
@@ -73,10 +63,8 @@ func (m *Mailer) inBackground(f func()) {
 	}()
 }
 
-// deliver sends in the background and logs failures; callers never see SMTP errors. done, if
-// not nil, is called with the outcome: nil once the server has accepted the email (or it was
-// logged, without SMTP), else why it failed. It always runs on another goroutine, so it may
-// take locks the caller holds. send makes the emails go out one after another.
+// deliver sends in the background and logs failures. done, if not nil, gets the outcome on
+// another goroutine, so it may take locks the caller holds.
 func (m *Mailer) deliver(to, subject, text, htmlBody string, previewLines []string, done func(error)) {
 	if m.capture != nil {
 		err := m.capture(to, subject, text, htmlBody)
@@ -110,7 +98,6 @@ func (m *Mailer) deliver(to, subject, text, htmlBody string, previewLines []stri
 	}
 
 	m.inBackground(func() {
-		// A panic in this goroutine would end the process; nothing above it recovers.
 		defer func() {
 			if p := recover(); p != nil {
 				log.Printf("email: panic sending to %s (%q): %v\n%s", to, subject, p, debug.Stack())
@@ -138,8 +125,7 @@ type InvitationParams struct {
 	To, StudentName, Date, Token, ClubName, Locale string
 }
 
-// SendInvitation emails the invitation in the background. done, if not nil, is called on
-// another goroutine with the outcome: nil once it is sent, else why it failed.
+// SendInvitation emails the invitation in the background; done gets the outcome (see deliver).
 func (m *Mailer) SendInvitation(p InvitationParams, done func(error)) {
 	locale := orEN(p.Locale)
 	s := For(locale)

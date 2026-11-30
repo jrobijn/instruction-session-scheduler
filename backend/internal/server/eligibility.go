@@ -10,75 +10,78 @@ import (
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/queue"
 )
 
-// sessionEligibility decides who can be invited to a session on a date; see allows.
+// Exclusion is why a student can't be invited to a session, or a buddy can't be pulled up.
+type Exclusion string
+
+const (
+	ExcludedInactive   Exclusion = "inactive"
+	ExcludedGroup      Exclusion = "group" // their group isn't in the timetable or has no active discipline
+	ExcludedInvited    Exclusion = "invited"
+	ExcludedOtherDay   Exclusion = "otherDay"
+	ExcludedCooldown   Exclusion = "cooldown"
+	ExcludedNoGroup    Exclusion = "noGroup"    // apart only: the buddy is in no group
+	ExcludedOtherGroup Exclusion = "otherGroup" // apart only: pulling them up would give them a spot of m's group
+)
+
+// sessionEligibility decides who can be invited to a session on a date.
 type sessionEligibility struct {
-	date      string         // the session date, in the club's timezone
+	date      string         // in the club's timezone
 	anyDay    bool           // preferred days don't matter
 	loc       *time.Location // the club's timezone
-	dayOfWeek string         // the date's weekday; "" if the date is invalid: then nobody is eligible
+	dayOfWeek string         // "" if the date is invalid: then nobody is eligible
 	groups    map[int64]bool // the timetable's groups that have an active discipline
 	invited   map[int64]bool // students with an invitation to this session, in any status
 }
 
-// allows reports whether m can be invited: they are active, in one of the timetable's groups
-// that has an active discipline, have no invitation to this session yet, prefer the date's
-// weekday (unless anyDay) and have no cooldown running past the date.
 func (e *sessionEligibility) allows(m queue.Member) bool {
 	return e.exclusion(m) == ""
 }
 
-// exclusion returns why m can't be invited (see allows), the first that applies of inactive,
-// group, invited, otherDay and cooldown; or "" if they can be.
-func (e *sessionEligibility) exclusion(m queue.Member) string {
+// exclusion returns why m can't be invited, or "" if they can be.
+func (e *sessionEligibility) exclusion(m queue.Member) Exclusion {
 	switch {
 	case m.Active == 0:
-		return "inactive"
+		return ExcludedInactive
 	case !e.groups[m.GroupID]:
-		return "group"
+		return ExcludedGroup
 	case e.invited[m.ID]:
-		return "invited"
+		return ExcludedInvited
 	case e.dayOfWeek == "" || !e.anyDay && !slices.Contains(strings.Split(m.PreferredDays, "|"), e.dayOfWeek):
-		return "otherDay"
+		return ExcludedOtherDay
 	}
 
-	// cooldown_until is always stored as "YYYY-MM-DD HH:MM:SS" (UTC). A cooldown ending
-	// during the date, in the club's timezone, is over by then. An unreadable value keeps it
-	// running.
+	// A cooldown ending during the date is over by then; an unreadable one keeps running.
 	if m.CooldownUntil != nil {
 		end, err := time.Parse(time.DateTime, *m.CooldownUntil)
 		if err != nil {
-			return "cooldown"
+			return ExcludedCooldown
 		}
 
 		if end.In(e.loc).Format(time.DateOnly) > e.date {
-			return "cooldown"
+			return ExcludedCooldown
 		}
 	}
 
 	return ""
 }
 
-// apart returns why m can't take their buddy along, ahead of the buddy's turn within m's
-// group's quota: "noGroup" if the buddy is in no group (not in members, which are all students
-// in a group, by id), "otherGroup" if in another group than m, as taking them along would give
-// them a spot of m's group, or the buddy's exclusion; "" if m can. m's own exclusion doesn't
-// matter: an invited student pulls up buddies for a replacement. Buddies who can't be taken
-// along are still placed near m when both get a spot (see package scheduling).
-func (e *sessionEligibility) apart(m queue.Member, buddyID int64, members map[int64]queue.Member) string {
+// apart returns why m can't pull up their buddy, or "" if they can. members holds all
+// students in a group, by id. m's own exclusion doesn't matter: an invited student pulls up
+// buddies for a replacement.
+func (e *sessionEligibility) apart(m queue.Member, buddyID int64, members map[int64]queue.Member) Exclusion {
 	b, ok := members[buddyID]
 	switch {
 	case !ok:
-		return "noGroup"
+		return ExcludedNoGroup
 	case b.GroupID != m.GroupID:
-		return "otherGroup"
+		return ExcludedOtherGroup
 	}
 
 	return e.exclusion(b)
 }
 
-// takesAlong reports whether a student may take a buddy along (by id), by apart: TakesAlong
-// for scheduling.Generate and scheduling.PickReplacement, so they decide as the queues show.
-// members are all students in a group, by id; a student who isn't in one takes nobody along.
+// takesAlong is the scheduling TakesAlong func, built on apart so scheduling and the queue
+// views agree.
 func (e *sessionEligibility) takesAlong(members map[int64]queue.Member) func(studentID, buddyID int64) bool {
 	return func(studentID, buddyID int64) bool {
 		m, ok := members[studentID]
@@ -86,10 +89,9 @@ func (e *sessionEligibility) takesAlong(members map[int64]queue.Member) func(stu
 	}
 }
 
-// loadEligibility loads who can be invited to the session with sessionID on date, from the
-// timetable's groups. With anyDay, preferred days don't matter. loc is the club's timezone (see
-// clubLocation): read it through q, as s.db can't be used while a transaction is open.
-// sessionID 0 means no session: nobody is invited yet.
+// loadEligibility loads who can be invited to the session on date. loc is the club's timezone;
+// read it through q, as s.db can't be used while a transaction is open. sessionID 0 means no
+// session yet.
 func loadEligibility(q db.Querier, loc *time.Location, sessionID int64, date string, anyDay bool, timetableID int64) (*sessionEligibility, error) {
 	e := &sessionEligibility{date: date, anyDay: anyDay, loc: loc, groups: map[int64]bool{}, invited: map[int64]bool{}}
 	if d, ok := dayOfWeek(date); ok {
@@ -111,8 +113,7 @@ func loadEligibility(q db.Querier, loc *time.Location, sessionID int64, date str
 	}
 
 	// Any status counts: someone who declined or let an invitation expire is not invited again
-	// automatically (an admin still can). There is at most one session per date (unique
-	// training_sessions.date), so this also covers being booked elsewhere that day.
+	// automatically. With one session per date, this also covers being booked elsewhere that day.
 	studentIDs, err := db.Many[int64](q, "SELECT DISTINCT student_id FROM invitations WHERE session_id = ?", sessionID)
 	if err != nil {
 		return nil, err
@@ -125,17 +126,15 @@ func loadEligibility(q db.Querier, loc *time.Location, sessionID int64, date str
 	return e, nil
 }
 
-// filterMembers returns the members who can be invited to the session (see allows), in
-// their order: pass them in queue order (queue.LoadMembers) to get the session's queue.
+// filterMembers returns the members who can be invited, keeping their order.
 func (e *sessionEligibility) filterMembers(members []queue.Member) []queue.Member {
-	// DeleteFunc works in place: filter a copy, so the caller's list stays whole (the schedule
-	// preview shows plan.members after planning from it).
+	// DeleteFunc works in place: clone, as the schedule preview still shows the full list.
 	eligible := slices.Clone(members)
 	return slices.DeleteFunc(eligible, func(m queue.Member) bool { return !e.allows(m) })
 }
 
-// timeslotPrefs holds, per student, the timeslots of one timetable they prefer. A student
-// without preferences may take any timeslot. Load it with loadTimeslotPrefs.
+// timeslotPrefs holds, per student, their preferred timeslots of one timetable. A student
+// without preferences may take any timeslot.
 type timeslotPrefs map[int64]map[int64]bool
 
 func loadTimeslotPrefs(q db.Querier, timetableID int64) (timeslotPrefs, error) {
@@ -161,14 +160,13 @@ func loadTimeslotPrefs(q db.Querier, timetableID int64) (timeslotPrefs, error) {
 	return out, nil
 }
 
-// allows reports whether the student may take the timeslot.
 func (p timeslotPrefs) allows(studentID, timeslotID int64) bool {
 	prefs := p[studentID]
 	return len(prefs) == 0 || prefs[timeslotID]
 }
 
-// startTimes lists the start times of the student's preferred timeslots, in timeslot order.
-// It is nil (null in a decision log) when they have no preferences.
+// startTimes lists the start times of the student's preferred timeslots; nil (null in a
+// decision log) if they have none.
 func (p timeslotPrefs) startTimes(studentID int64, timeslots []Timeslot) []string {
 	prefs := p[studentID]
 	if len(prefs) == 0 {

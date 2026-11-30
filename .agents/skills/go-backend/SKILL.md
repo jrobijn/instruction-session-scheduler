@@ -54,6 +54,24 @@ No reverse proxy sits in front of the backend servers. Each must enforce body li
 
 - The client IP is `r.RemoteAddr`. Ignore `X-Forwarded-For` and similar headers: without a proxy the client sets them.
 
+## Fixed sets of values
+
+A status, reason or kind with a fixed set of string values that Go code sets or compares gets a named string type with one constant per value, declared above the struct that owns it: `InvitationStatus` in `internal/server/invitations.go`, `Exclusion` in `internal/server/eligibility.go`. Fields, parameters and return values use the type, and code compares against the constants, never a literal.
+
+- The constant's value is what is stored and sent, so JSON and SQL are unaffected.
+- A value only passed through from SQL to JSON (such as `QueueOverride.Reason`) can stay a `string`.
+- SQL text still spells values as literals (`status IN ('invited', 'confirmed')`); the type can't check those, so grep for the value when adding or renaming one.
+
+## Comments
+
+Keep comments short: the code says what happens, a comment says what the code can't.
+
+- A doc comment is one or two sentences: what the function does and what a caller must know (preconditions, who sends broadcasts, the meaning of a zero value). Don't walk through its branches.
+- Comment inside a function only to explain why: a non-obvious constraint, ordering or edge case ("Placing more students never frees room, so…"). Don't narrate what the next lines do.
+- Explain a concept in one place, usually the package doc or the type that owns it, and don't restate it at each use. Use "see X" only when the reader really needs X.
+- Leave out comments that restate the name (`// Buddies lists each student's buddies.`). Exported identifiers keep a short doc comment.
+- Short struct fields take a trailing comment on the same line; no blank line between fields unless a field needs a full-line comment.
+
 ## Blank-line spacing
 
 Separate distinct concerns with blank lines so it is clear where one check ends and the next begins.
