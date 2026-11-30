@@ -173,6 +173,10 @@ func (e *testEnv) request(method, path string, body any, withAuth bool) *respons
 
 	rec := httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)
+
+	// Emails are sent, and their outcome recorded, in the background: wait so tests see the
+	// state the request leads to.
+	e.srv.mailer.Wait()
 	return &response{t: e.t, Code: rec.Code, Body: rec.Body.Bytes(), rec: rec}
 }
 

@@ -34,7 +34,7 @@ Environment variables (read from `.env` if present; real environment variables w
 
 - **TLS:** Go's default settings (TLS 1.2 or newer). With `SMTP_SECURE=true` the connection uses TLS from the start, otherwise STARTTLS.
 - **Login:** AUTH PLAIN, and only over TLS.
-- **Sending:** in the background, one email at a time over its own connection, so a batch of invitations never opens parallel connections to the club's mail server. Failures are logged; the request that triggered the email still succeeds. A failed invitation email also moves the invitation to `email_failed`, so the session page shows it and the admin can resend it. Once the server has accepted a message, an error on QUIT doesn't count as a failure.
+- **Sending:** in the background, one email at a time over its own connection, so a batch of invitations never opens parallel connections to the club's mail server. Failures are logged; the request that triggered the email still succeeds. An invitation is `sending` until the mail server has accepted its email, then `invited`; its expiry period starts then. While sending it doesn't expire, but it can be answered (the email may arrive before the server hears it was accepted). A failed invitation email moves the invitation to `email_failed`, so the session page shows it and the admin can resend it. Once the server has accepted a message, an error on QUIT doesn't count as a failure. The queue lives in memory: on startup, invitations whose email the previous run never sent become `email_failed`. An invitation withdrawn while its email waits gets its withdrawal email once the invitation email has gone out, and none if it fails.
 
 To see what the mail server negotiates without sending email, use `openssl` with your `SMTP_HOST` and `SMTP_PORT`:
 

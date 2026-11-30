@@ -63,6 +63,7 @@ func (s *Server) sessionRoutes() {
 			InvitationCount int64   `db:"invitation_count" json:"invitation_count"`
 			ConfirmedCount  int64   `db:"confirmed_count" json:"confirmed_count"`
 			EmailFailed     int64   `db:"email_failed_count" json:"email_failed_count"`
+			Sending         int64   `db:"sending_count" json:"sending_count"`
 			TotalSlots      int64   `db:"total_slots" json:"total_slots"` // instructors x timeslots
 		}
 
@@ -72,6 +73,7 @@ func (s *Server) sessionRoutes() {
 				(SELECT COUNT(*) FROM invitations WHERE session_id = ts.id) AS invitation_count,
 				(SELECT COUNT(*) FROM invitations WHERE session_id = ts.id AND status = 'confirmed') AS confirmed_count,
 				(SELECT COUNT(*) FROM invitations WHERE session_id = ts.id AND status = 'email_failed') AS email_failed_count,
+				(SELECT COUNT(*) FROM invitations WHERE session_id = ts.id AND status = 'sending') AS sending_count,
 				(SELECT COUNT(*) FROM session_slots WHERE session_id = ts.id AND removed = 0) *
 					(SELECT COUNT(*) FROM timeslots WHERE timetable_id = ts.timetable_id) AS total_slots,
 				tt.name AS timetable_name
@@ -626,7 +628,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		pending, err := db.Many[int64](s.db, "SELECT id FROM invitations WHERE session_id = ? AND email_sent = 0 AND status = 'scheduled'", id)
+		pending, err := db.Many[int64](s.db, "SELECT id FROM invitations WHERE session_id = ? AND status = 'scheduled'", id)
 		if err != nil {
 			return err
 		}
@@ -651,6 +653,7 @@ func (s *Server) sessionRoutes() {
 		}
 
 		s.broadcastSessionReload(id)
+		s.broadcastSessionCounts(id)
 		httpx.OK(w, map[string]any{"sent": len(pending)})
 		return nil
 	})
@@ -776,7 +779,7 @@ func (s *Server) sessionRoutes() {
 				AND s.deleted_at IS NULL
 				AND (s.first_name || ' ' || s.last_name LIKE ? OR s.email LIKE ?)
 				AND s.id NOT IN (
-					SELECT student_id FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'invited', 'email_failed', 'confirmed')
+					SELECT student_id FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')
 				)
 			ORDER BY s.last_name ASC, s.first_name ASC
 			LIMIT 15`, like, like, id)
@@ -851,14 +854,14 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND student_id = ? AND status IN ('scheduled', 'invited', 'email_failed', 'confirmed')", id, studentID); err != nil {
+		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND student_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", id, studentID); err != nil {
 			return err
 		} else if found {
 			httpx.Error(w, http.StatusConflict, "Student already has an active invitation for this session")
 			return nil
 		}
 
-		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status IN ('scheduled', 'invited', 'email_failed', 'confirmed')", id, timeslotID, slotID); err != nil {
+		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", id, timeslotID, slotID); err != nil {
 			return err
 		} else if found {
 			httpx.Error(w, http.StatusConflict, "This slot is already occupied")
@@ -984,7 +987,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if st != "scheduled" && st != "invited" && st != "email_failed" && st != "confirmed" {
+		if st != "scheduled" && st != "sending" && st != "invited" && st != "email_failed" && st != "confirmed" {
 			httpx.Error(w, http.StatusBadRequest, "Cannot withdraw — invitation is already "+st)
 			return nil
 		}
@@ -1172,7 +1175,7 @@ func (s *Server) sessionRoutes() {
 			return nil
 		}
 
-		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status IN ('scheduled', 'invited', 'email_failed', 'confirmed')", id, timeslotID, slotID); err != nil {
+		if _, found, err := db.One[int](s.db, "SELECT 1 FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", id, timeslotID, slotID); err != nil {
 			return err
 		} else if found {
 			httpx.Error(w, http.StatusConflict, "This slot is already occupied")
@@ -1185,7 +1188,7 @@ func (s *Server) sessionRoutes() {
 			GroupID *int64 `db:"group_id"`
 		}
 
-		last, _, err := db.One[vacated](s.db, "SELECT id, group_id FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status NOT IN ('scheduled', 'invited', 'email_failed', 'confirmed') ORDER BY responded_at DESC LIMIT 1",
+		last, _, err := db.One[vacated](s.db, "SELECT id, group_id FROM invitations WHERE session_id = ? AND timeslot_id = ? AND slot_id = ? AND status NOT IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed') ORDER BY responded_at DESC LIMIT 1",
 			id, timeslotID, slotID)
 		if err != nil {
 			return err
@@ -1235,19 +1238,19 @@ func (s *Server) sessionRoutes() {
 		open, err := db.Many[struct {
 			ID     int64  `db:"id"`
 			Status string `db:"status"`
-		}](s.db, "SELECT id, status FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'invited', 'email_failed', 'confirmed')", id)
+		}](s.db, "SELECT id, status FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", id)
 		if err != nil {
 			return err
 		}
 
-		cancelled := 0 // invitations the students knew about
+		cancelled := 0 // invitations whose students are told: now, or once their invitation email has gone out
 		err = s.inTx(func(t *txn) error {
 			for _, inv := range open {
 				if err := t.withdrawInvitation(inv.ID); err != nil {
 					return err
 				}
 
-				if inv.Status == "invited" || inv.Status == "confirmed" {
+				if inv.Status == "sending" || inv.Status == "invited" || inv.Status == "confirmed" {
 					cancelled++
 				}
 			}
@@ -1307,12 +1310,13 @@ func (s *Server) sessionRoutes() {
 
 // removeSlot takes an instructor's slot out of a session: active invitations on it are
 // withdrawn (see withdrawInvitation), and older ones stay linked to it as history. It returns
-// the number of cancelled invitations the students knew about.
+// the number of withdrawn invitations whose students are told: now, or once their invitation
+// email has gone out.
 func (t *txn) removeSlot(sessionID int64, slotID int64) (int, error) {
 	active, err := db.Many[struct {
 		ID     int64  `db:"id"`
 		Status string `db:"status"`
-	}](t.q, "SELECT id, status FROM invitations WHERE slot_id = ? AND status IN ('scheduled', 'invited', 'email_failed', 'confirmed')", slotID)
+	}](t.q, "SELECT id, status FROM invitations WHERE slot_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')", slotID)
 	if err != nil {
 		return 0, err
 	}
@@ -1323,7 +1327,7 @@ func (t *txn) removeSlot(sessionID int64, slotID int64) (int, error) {
 			return 0, err
 		}
 
-		if inv.Status == "invited" || inv.Status == "confirmed" {
+		if inv.Status == "sending" || inv.Status == "invited" || inv.Status == "confirmed" {
 			cancelled++
 		}
 	}
@@ -1345,12 +1349,14 @@ func (s *Server) broadcastSessionCounts(sessionID int64) {
 		Total       int64 `db:"total"`
 		Confirmed   int64 `db:"confirmed"`
 		EmailFailed int64 `db:"email_failed"`
+		Sending     int64 `db:"sending"`
 	}](s.db, `
 		SELECT
 			(SELECT COUNT(*) FROM invitations WHERE session_id = ?) AS total,
 			(SELECT COUNT(*) FROM invitations WHERE session_id = ? AND status = 'confirmed') AS confirmed,
-			(SELECT COUNT(*) FROM invitations WHERE session_id = ? AND status = 'email_failed') AS email_failed`,
-		sessionID, sessionID, sessionID)
+			(SELECT COUNT(*) FROM invitations WHERE session_id = ? AND status = 'email_failed') AS email_failed,
+			(SELECT COUNT(*) FROM invitations WHERE session_id = ? AND status = 'sending') AS sending`,
+		sessionID, sessionID, sessionID, sessionID)
 	if err != nil {
 		log.Printf("server: session counts %d: %v", sessionID, err)
 		return
@@ -1361,6 +1367,7 @@ func (s *Server) broadcastSessionCounts(sessionID int64) {
 		"invitation_count":   counts.Total,
 		"confirmed_count":    counts.Confirmed,
 		"email_failed_count": counts.EmailFailed,
+		"sending_count":      counts.Sending,
 	})
 }
 

@@ -54,11 +54,13 @@ func New(cfg config.Config, database *db.DB, hub *sse.Hub, mailer *email.Mailer)
 	return s
 }
 
-// Start schedules expiry timers for pending invitations; call once before serving.
+// Start marks invitations whose email the last run didn't send as email_failed and schedules
+// expiry timers for pending invitations; call once before serving.
 func (s *Server) Start() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.failUnsentInvitations()
 	s.rehydrateTimers()
 }
 

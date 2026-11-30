@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -261,7 +262,7 @@ func TestDeclineInvitesReplacement(t *testing.T) {
 	}
 
 	c := f.invitationOf("C")
-	if c["status"] != "invited" || c["email_sent"] != int64(1) || toInt64(c["group_id"]) != g {
+	if c["status"] != "invited" || toInt64(c["group_id"]) != g {
 		t.Fatalf("replacement invitation: %v, want C (first in queue) invited", c)
 	}
 	if c["timeslot_id"] != declined["timeslot_id"] || c["slot_id"] != declined["slot_id"] {
@@ -449,8 +450,8 @@ func TestFailedInvitationEmail(t *testing.T) {
 	id := toInt64(a["id"])
 
 	// The spot stays taken, without an expiry: the student never got the email.
-	if a["email_sent"] != int64(0) || f.hasTimer(id) {
-		t.Fatalf("email_sent = %v, timer = %v; want 0 and no timer", a["email_sent"], f.hasTimer(id))
+	if f.hasTimer(id) {
+		t.Fatal("timer still running")
 	}
 	if n := f.invitationCount(); n != 2 {
 		t.Fatalf("%d invitations, want 2: no replacement for a failed email", n)
@@ -489,8 +490,8 @@ func TestResendInvitationEmail(t *testing.T) {
 	f.failMailTo(email, false)
 	f.admin(http.MethodPost, path, nil).status(http.StatusOK)
 	a = f.invitationOf("A")
-	if a["status"] != "invited" || a["email_sent"] != int64(1) || !f.hasTimer(id) || len(f.mailTo(email)) != 1 {
-		t.Fatalf("after resend: status = %v, email_sent = %v, timer = %v, %d emails", a["status"], a["email_sent"], f.hasTimer(id), len(f.mailTo(email)))
+	if a["status"] != "invited" || !f.hasTimer(id) || len(f.mailTo(email)) != 1 {
+		t.Fatalf("after resend: status = %v, timer = %v, %d emails", a["status"], f.hasTimer(id), len(f.mailTo(email)))
 	}
 	if a["invited_at"] == "2000-01-01 00:00:00" {
 		t.Fatal("invited_at not reset: the student gets a full expiry period")
@@ -560,6 +561,27 @@ func TestResendFailedInvitations(t *testing.T) {
 	}
 }
 
+// Resending all failed emails leaves invitations whose email went out alone, even when the
+// resent emails fail again.
+func TestResendFailedInvitationsSkipsSent(t *testing.T) {
+	f := newScheduleFixture(t, []string{"18:00", "19:00"}, 1)
+	g := f.groupIn("Juniors", 100)
+	f.failMailTo(f.studentEmail(f.student("A", g)), true)
+	b := f.studentEmail(f.student("B", g))
+	f.sendInvitations()
+	f.waitForStatus("A", "email_failed")
+
+	got := f.admin(http.MethodPost, sessionPath(f.sessionID, "resend-failed-invitations"), nil).status(http.StatusOK).object()
+	if got["sent"] != float64(1) {
+		t.Fatalf("sent = %v, want 1", got["sent"])
+	}
+
+	f.waitForStatus("A", "email_failed")
+	if st := f.statusOf("B"); st != "invited" || len(f.mailTo(b)) != 1 {
+		t.Fatalf("B: status = %s, %d emails; want invited and 1", st, len(f.mailTo(b)))
+	}
+}
+
 // Withdrawing an invitation the student never got sends no cancellation email either.
 func TestWithdrawFailedInvitation(t *testing.T) {
 	f := failedPair(t)
@@ -586,7 +608,7 @@ func TestFailedInvitationEmailIsLogged(t *testing.T) {
 	logs := captureLog(t)
 
 	// A failure reported after the invitation changed leaves it as it is.
-	f.srv.invitationEmailFailed(id)
+	f.srv.invitationEmailDone(id, errors.New("test: send failed"))
 	wantLines(t, logs.take(), fmt.Sprintf("invite: invitation %d email failed: left email_failed\n", id))
 
 	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(id), "resend"), nil).status(http.StatusOK)
@@ -605,19 +627,185 @@ func TestFailedInvitationEmailCounts(t *testing.T) {
 	}
 
 	sc := f.openStream("/api/sessions/events", f.cookie)
+	wantCounts := func(step string, failed, sending int) {
+		t.Helper()
+		want := fmt.Sprintf(`"email_failed_count":%d,"invitation_count":2,"sending_count":%d`, failed, sending)
+		if ev, data := readEvent(t, sc); ev != "session_counts_updated" || !strings.Contains(data, want) {
+			t.Fatalf("%s: event %q data %s, want %s", step, ev, data, want)
+		}
+	}
+
 	f.failMailTo(f.studentEmail(f.studentID("A")), false)
 	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(f.invitationOf("A")["id"]), "resend"), nil).status(http.StatusOK)
-	ev, data := readEvent(t, sc)
-	if ev != "session_counts_updated" || !strings.Contains(data, `"email_failed_count":1`) {
-		t.Fatalf("after resend: event %q data %s", ev, data)
-	}
+	wantCounts("A resent", 1, 1)
+	wantCounts("A sent", 1, 0)
 
 	// B fails again in the background.
 	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(f.invitationOf("B")["id"]), "resend"), nil).status(http.StatusOK)
-	if ev, data := readEvent(t, sc); ev != "session_counts_updated" || !strings.Contains(data, `"email_failed_count":0`) {
-		t.Fatalf("after resending B: event %q data %s", ev, data)
+	wantCounts("B resent", 0, 1)
+	wantCounts("B failed again", 1, 0)
+}
+
+// markSending puts the named student's invitation back to sending, as if its email were
+// still waiting to go out, without the expiry timer it doesn't have then.
+func (f *scheduleFixture) markSending(firstName string) int64 {
+	f.t.Helper()
+	id := toInt64(f.invitationOf(firstName)["id"])
+	f.exec("UPDATE invitations SET status = 'sending' WHERE id = ?", id)
+
+	f.srv.mu.Lock()
+	defer f.srv.mu.Unlock()
+
+	f.srv.cancelInvitationExpiry(id)
+	return id
+}
+
+// An invitation is sending until the mail server has accepted its email. Meanwhile the
+// student sees it as invited, and it doesn't expire: its expiry period starts once the email
+// has gone out.
+func TestSendingInvitation(t *testing.T) {
+	f, _ := invitedPair(t)
+	if st := f.statusOf("A"); st != "invited" {
+		t.Fatalf("after sending: status = %s, want invited", st)
 	}
-	if ev, data := readEvent(t, sc); ev != "session_counts_updated" || !strings.Contains(data, `"email_failed_count":1`) {
-		t.Fatalf("after B failed again: event %q data %s", ev, data)
+
+	id := f.markSending("A")
+	studentID := f.invitationOf("A")["student_id"]
+	if got := f.adminInvitationOf("A"); got["status"] != "sending" || got["expires_at"] != nil {
+		t.Fatalf("admin view while sending: status = %v, expires_at = %v", got["status"], got["expires_at"])
 	}
+	if got := f.admin(http.MethodGet, "/api/sessions", nil).status(http.StatusOK).array()[0]["sending_count"]; got != 1.0 {
+		t.Fatalf("while sending: sending_count = %v, want 1", got)
+	}
+	if got := f.admin(http.MethodGet, fmt.Sprintf("/api/students/%d/invitations", studentID), nil).status(http.StatusOK).array(); len(got) != 1 || got[0]["status"] != "sending" {
+		t.Fatalf("student's active invitations while sending: %v", got)
+	}
+
+	pub := f.public(http.MethodGet, "/api/invitations/"+f.tokenOf("A"), nil).status(http.StatusOK).object()
+	if pub["status"] != "invited" || pub["expires_at"] != nil {
+		t.Fatalf("student view while sending: status = %v, expires_at = %v", pub["status"], pub["expires_at"])
+	}
+
+	// Long past the expiry period counted from when it was queued, it still hasn't expired.
+	f.exec("UPDATE invitations SET invited_at = '2030-01-01 10:00:00' WHERE id = ?", id)
+	f.pinClock(utc("2030-01-01 13:00:00")) // 3h later, default expiry is 2h
+	f.expire(id)
+	if got := f.adminInvitationOf("A"); got["status"] != "sending" {
+		t.Fatalf("admin view 3h after queueing: status = %v, want sending", got["status"])
+	}
+
+	// The period starts once the email has gone out.
+	sc := f.openStream("/api/sessions/events", f.cookie)
+	f.srv.invitationEmailDone(id, nil)
+	a := f.invitationOf("A")
+	if a["status"] != "invited" || a["invited_at"] != "2030-01-01 13:00:00" || !f.hasTimer(id) {
+		t.Fatalf("after the send: status = %v, invited_at = %v, timer = %v", a["status"], a["invited_at"], f.hasTimer(id))
+	}
+	if got := f.adminInvitationOf("A"); got["expires_at"] != "2030-01-01T15:00:00Z" {
+		t.Fatalf("after the send: expires_at = %v, want 2h after the send", got["expires_at"])
+	}
+	if ev, data := readEvent(t, sc); ev != "session_counts_updated" || !strings.Contains(data, `"sending_count":0`) {
+		t.Fatalf("after the send: event %q data %s", ev, data)
+	}
+}
+
+// A sending invitation whose slot starts can no longer be answered, and is invalidated as
+// soon as its email has gone out: its expiry timer fires at once.
+func TestSendingInvitationSlotStarts(t *testing.T) {
+	f, _ := invitedPair(t)
+	id := f.markSending("A")
+	f.pinClock(slotTime(t, f, "18:00"))
+
+	if got := f.adminInvitationOf("A"); got["status"] != "invalidated" {
+		t.Fatalf("admin view after the slot started: status = %v", got["status"])
+	}
+	f.invitationAction("A", "confirm", map[string]any{}).wantError(http.StatusBadRequest, "This time slot has already started")
+
+	// Its deadline, the slot start, has passed. Timers run on the real clock, so fire it here.
+	f.srv.invitationEmailDone(id, nil)
+	if !f.hasTimer(id) {
+		t.Fatal("no expiry timer after the send")
+	}
+
+	f.expire(id)
+	if st := f.statusOf("A"); st != "invalidated" {
+		t.Fatalf("status = %s, want invalidated", st)
+	}
+}
+
+// Rescheduling the expiry timers (after a settings change) leaves sending invitations
+// without one.
+func TestSendingInvitationHasNoTimer(t *testing.T) {
+	f, _ := invitedPair(t)
+	a := f.markSending("A")
+
+	f.srv.mu.Lock()
+	f.srv.rehydrateTimers()
+	f.srv.mu.Unlock()
+	if f.hasTimer(a) {
+		t.Fatal("the sending invitation got an expiry timer")
+	}
+}
+
+// The email may arrive before the server hears it was accepted, so a sending invitation can
+// be answered; the late news of the send leaves the answer alone.
+func TestSendingInvitationCanBeAnswered(t *testing.T) {
+	f, _ := invitedPair(t)
+	a, b := f.markSending("A"), f.markSending("B")
+
+	f.invitationAction("A", "confirm", map[string]any{}).status(http.StatusOK)
+	f.invitationAction("B", "decline", nil).status(http.StatusOK)
+	f.srv.invitationEmailDone(a, nil)
+	f.srv.invitationEmailDone(b, errors.New("test: send failed"))
+	if sa, sb := f.statusOf("A"), f.statusOf("B"); sa != "confirmed" || sb != "declined" {
+		t.Fatalf("A %s, B %s; want confirmed, declined", sa, sb)
+	}
+}
+
+// Withdrawing an invitation whose email is still waiting tells the student only once the
+// invitation email has gone out, and not at all if it fails.
+func TestWithdrawWhileInvitationEmailWaits(t *testing.T) {
+	f, _ := invitedPair(t)
+	f.exec("UPDATE invitations SET status = 'sending'")
+
+	a, b := f.invitationOf("A"), f.invitationOf("B")
+	emailA, emailB := f.studentEmail(toInt64(a["student_id"])), f.studentEmail(toInt64(b["student_id"]))
+	for _, inv := range []map[string]any{a, b} {
+		f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(inv["id"]), "withdraw"), nil).status(http.StatusOK)
+	}
+	if n, m := len(f.mailTo(emailA)), len(f.mailTo(emailB)); n != 1 || m != 1 {
+		t.Fatalf("emails after withdrawing: A %d, B %d; want only the invitations", n, m)
+	}
+
+	f.srv.invitationEmailDone(toInt64(a["id"]), nil)
+	mail := f.mailTo(emailA)
+	if len(mail) != 2 || !strings.Contains(mail[1].Subject, "Withdrawn") {
+		t.Fatalf("A's emails after their invitation went out: %v; want the withdrawal last", mail)
+	}
+
+	f.srv.invitationEmailDone(toInt64(b["id"]), errors.New("test: send failed"))
+	if n := len(f.mailTo(emailB)); n != 1 || f.statusOf("B") != "withdrawn" {
+		t.Fatalf("B: %d emails, status %s; want no withdrawal email and still withdrawn", n, f.statusOf("B"))
+	}
+}
+
+// Invitation emails still waiting when the server stopped were lost with the mailer's queue.
+func TestStartFailsUnsentInvitations(t *testing.T) {
+	f, _ := invitedPair(t)
+	a := toInt64(f.invitationOf("A")["id"])
+	f.exec("UPDATE invitations SET status = 'sending' WHERE id = ?", a)
+	logs := captureLog(t)
+
+	f.srv.Start()
+	if st := f.statusOf("A"); st != "email_failed" || f.hasTimer(a) {
+		t.Fatalf("A: status = %s, timer = %v; want email_failed without a timer", st, f.hasTimer(a))
+	}
+	if st := f.statusOf("B"); st != "invited" || !f.hasTimer(toInt64(f.invitationOf("B")["id"])) {
+		t.Fatalf("B: status = %s; want invited with its timer", st)
+	}
+
+	wantLines(t, logs.take(),
+		"invite: 1 invitation email(s) were not sent before the server stopped\n",
+		fmt.Sprintf("invite: invitation %d email failed: student ", a),
+	)
 }

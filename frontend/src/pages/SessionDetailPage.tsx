@@ -170,7 +170,13 @@ export default function SessionDetailPage() {
     img.onload = () => { logoRef.current = img; };
   }, []);
 
+  // An invitation update that arrives while the session is loading may be older than the
+  // response, which would then overwrite it: load again once the loads in flight are done.
+  const loadsInFlight = useRef(0);
+  const staleLoad = useRef(false);
+
   const load = async () => {
+    loadsInFlight.current++;
     try {
       const [sess, instr, tts, settings] = await Promise.all([
         api.getSession(Number(id)),
@@ -188,6 +194,11 @@ export default function SessionDetailPage() {
       setError(err.message);
     } finally {
       setLoading(false);
+      loadsInFlight.current--;
+      if (loadsInFlight.current === 0 && staleLoad.current) {
+        staleLoad.current = false;
+        load();
+      }
     }
   };
 
@@ -200,6 +211,7 @@ export default function SessionDetailPage() {
 
     es.addEventListener('invitation_updated', (e) => {
       const data = JSON.parse(e.data);
+      if (loadsInFlight.current > 0) staleLoad.current = true;
       setSession(prev => {
         if (!prev) return prev;
         return {
@@ -286,7 +298,7 @@ export default function SessionDetailPage() {
         inv.status !== 'declined' && inv.status !== 'expired' && inv.status !== 'invalidated' &&
         inv.status !== 'cancelled' && inv.status !== 'withdrawn'
     ) || [];
-    const sentInvs = activeInvs.filter(inv => inv.status === 'invited' || inv.status === 'confirmed');
+    const sentInvs = activeInvs.filter(inv => inv.status === 'sending' || inv.status === 'invited' || inv.status === 'confirmed');
     if (sentInvs.length > 0) {
       if (!await confirm({ title: t.remove, message: t.confirmRemoveInstructor(sentInvs.length), confirmLabel: t.remove, danger: true })) return;
     }
@@ -439,7 +451,7 @@ export default function SessionDetailPage() {
   };
 
   const cancelSession = async () => {
-    const activeCount = session?.invitations.filter(inv => inv.status === 'invited' || inv.status === 'confirmed').length || 0;
+    const activeCount = session?.invitations.filter(inv => inv.status === 'sending' || inv.status === 'invited' || inv.status === 'confirmed').length || 0;
     if (!await confirm({ title: t.cancelSession, message: t.confirmCancelSession(activeCount), confirmLabel: t.cancelSession, danger: true })) return;
     setActionLoading('cancelling');
     try {
@@ -482,6 +494,7 @@ export default function SessionDetailPage() {
   const expired = session.invitations.filter(i => i.status === 'expired').length;
   const invalidated = session.invitations.filter(i => i.status === 'invalidated').length;
   const invited = session.invitations.filter(i => i.status === 'invited').length;
+  const sending = session.invitations.filter(i => i.status === 'sending').length;
   const emailFailed = session.invitations.filter(i => i.status === 'email_failed').length;
   const scheduled = session.invitations.filter(i => i.status === 'scheduled').length;
 
@@ -1007,6 +1020,7 @@ export default function SessionDetailPage() {
             <Row gap={2} wrap>
               <Badge tone="success" icon={false}>{t.summaryConfirmed(confirmed)}</Badge>
               <Badge tone="warning" icon={false}>{t.summaryInvited(invited)}</Badge>
+              {sending > 0 && <Badge tone="info" icon={false}>{t.summarySending(sending)}</Badge>}
               {scheduled > 0 && <Badge icon={false}>{t.summaryScheduled(scheduled)}</Badge>}
               {emailFailed > 0 && <Badge tone="danger" icon={false}>{t.summaryEmailFailed(emailFailed)}</Badge>}
               <Badge tone="danger" icon={false}>{t.summaryDeclined(declined)}</Badge>

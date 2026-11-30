@@ -16,6 +16,7 @@ The backend was ported from Express/TypeScript. Parity was a migration aid, not 
 ## Helpers
 
 - Don't add helpers that wrap one or two stdlib calls. Inline them so details such as an ignored error stay visible at the call site: `if n, _ := res.RowsAffected(); n == 0 {`, `s.mu.Lock()` / `defer s.mu.Unlock()`.
+- Build the same thing the same way everywhere. If a value is built inline in several places (such as the `email.SessionParams` for the confirmation, cancellation and withdrawal emails), don't add a helper for just one or some of them: either keep them all inline, or move them all to one helper in a change of its own.
 - A helper is justified when it:
   - holds real logic (`decode`, `isUniqueErr` in `internal/server/helpers.go`);
   - fixes a project-wide convention that would otherwise be repeated at every call site (`pathID`: base-10 int64 path ids);

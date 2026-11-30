@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CalendarDays, Mail, MailX, Plus } from 'lucide-react';
+import { CalendarDays, Hourglass, Mail, MailX, Plus } from 'lucide-react';
 import { api, API_BASE } from '../api';
 import { useT, getLocale } from '../i18n';
 import {
@@ -20,6 +20,7 @@ interface Session {
   invitation_count: number;
   confirmed_count: number;
   email_failed_count: number;
+  sending_count: number;
   total_slots: number;
 }
 
@@ -71,7 +72,7 @@ export default function SessionsPage() {
       const data = JSON.parse(e.data);
       setSessions(prev => prev.map(s =>
         s.id === data.session_id
-          ? { ...s, invitation_count: data.invitation_count, confirmed_count: data.confirmed_count, email_failed_count: data.email_failed_count }
+          ? { ...s, invitation_count: data.invitation_count, confirmed_count: data.confirmed_count, email_failed_count: data.email_failed_count, sending_count: data.sending_count }
           : s
       ));
     });
@@ -171,6 +172,13 @@ export default function SessionsPage() {
                         <Badge mono tone={isFull ? 'success' : 'warning'} icon={false}>
                           {s.confirmed_count}/{s.total_slots}
                         </Badge>
+                      )}
+                      {s.status === 'invitations_sent' && s.sending_count > 0 && (
+                        <Tooltip content={t.sendingTitle(s.sending_count)}>
+                          <span tabIndex={0} aria-label={t.sendingTitle(s.sending_count)}>
+                            <Badge mono tone="info" icon={<Hourglass />}>{s.sending_count}</Badge>
+                          </span>
+                        </Tooltip>
                       )}
                       {s.status === 'invitations_sent' && s.email_failed_count > 0 && (
                         <Tooltip content={t.emailFailedTitle(s.email_failed_count)}>

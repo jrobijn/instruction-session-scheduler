@@ -205,7 +205,7 @@ func (s *Server) studentRoutes() {
 			FROM invitations i
 			JOIN training_sessions ts ON ts.id = i.session_id
 			JOIN timeslots tsl ON tsl.id = i.timeslot_id
-			WHERE i.student_id = ? AND i.status IN ('scheduled', 'invited', 'email_failed', 'confirmed')
+			WHERE i.student_id = ? AND i.status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')
 				AND ts.status != 'completed'
 			ORDER BY ts.date ASC, tsl.start_time ASC`, id)
 		if err != nil {
@@ -409,7 +409,7 @@ func (s *Server) studentRoutes() {
 			SELECT inv.id, inv.session_id
 			FROM invitations inv
 			JOIN training_sessions ts ON ts.id = inv.session_id
-			WHERE inv.student_id = ? AND inv.status IN ('scheduled', 'invited', 'email_failed', 'confirmed') AND ts.status != 'completed'`, id)
+			WHERE inv.student_id = ? AND inv.status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed') AND ts.status != 'completed'`, id)
 		if err != nil {
 			return err
 		}

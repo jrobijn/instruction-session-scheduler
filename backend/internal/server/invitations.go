@@ -24,7 +24,6 @@ type invitationDetails struct {
 	Token          string  `db:"token"`
 	Status         string  `db:"status"`
 	InvitedAt      string  `db:"invited_at"`
-	EmailSent      int64   `db:"email_sent"`
 	SessionDate    string  `db:"session_date"`
 	SessionStatus  string  `db:"session_status"`
 	SessionNotes   *string `db:"session_notes"`
@@ -37,7 +36,7 @@ type invitationDetails struct {
 // selectInvitationDetails selects invitationDetails rows, for invitationByID and invitationByToken.
 const selectInvitationDetails = `
 	SELECT inv.id, inv.session_id, inv.student_id, inv.timeslot_id, inv.slot_id, inv.group_id,
-		inv.token, inv.status, inv.invited_at, inv.email_sent,
+		inv.token, inv.status, inv.invited_at,
 		ts.date AS session_date, ts.status AS session_status, ts.notes AS session_notes,
 		s.first_name || ' ' || s.last_name AS student_name, s.email AS student_email,
 		tslot.start_time, COALESCE(d.name, '') AS discipline_name
@@ -100,17 +99,21 @@ func (s *Server) invitationRoutes() {
 		timing := inv.timing()
 		status := effectiveStatus(timing, minutes, loc, s.now())
 
-		// To the student, an invitation whose email failed is one that hasn't been sent yet.
-		if status == "email_failed" {
-			status = "scheduled"
-		}
-
 		var expiresAt *time.Time
 		if status == "invited" {
 			if d, ok := invitationDeadline(timing.InvitedAt, timing.SessionDate, timing.StartTime, minutes, loc); ok {
 				d = d.UTC()
 				expiresAt = &d
 			}
+		}
+
+		// To the student, an invitation whose email failed is one that hasn't been sent yet,
+		// and one whose email is still being sent is invited, without a deadline yet.
+		switch status {
+		case "email_failed":
+			status = "scheduled"
+		case "sending":
+			status = "invited"
 		}
 
 		httpx.OK(w, PublicInvitation{
@@ -153,7 +156,8 @@ func (s *Server) invitationRoutes() {
 			return nil
 		}
 
-		if inv.Status != "invited" {
+		// sending: the email may well have arrived before the server heard it was accepted.
+		if inv.Status != "invited" && inv.Status != "sending" {
 			httpx.Error(w, http.StatusBadRequest, fmt.Sprintf("Invitation already %s", inv.Status))
 			return nil
 		}
@@ -243,7 +247,8 @@ func (s *Server) invitationRoutes() {
 			return nil
 		}
 
-		if inv.Status != "invited" {
+		// sending: the email may well have arrived before the server heard it was accepted.
+		if inv.Status != "invited" && inv.Status != "sending" {
 			httpx.Error(w, http.StatusBadRequest, fmt.Sprintf("Invitation already %s", inv.Status))
 			return nil
 		}
@@ -345,11 +350,12 @@ func (s *Server) broadcastInvitation(token, status string) {
 	s.hub.Broadcast(invitationChannel(token), "invitation_updated", map[string]any{"status": status})
 }
 
-// invitationExpired reports whether an invitation stored as 'invited' can no longer be
-// answered, and if so why. The expiry timer may not have updated the stored status yet.
+// invitationExpired reports whether an invitation stored as 'invited' or 'sending' can no
+// longer be answered, and if so why. The expiry timer may not have updated the stored status
+// yet; a sending invitation only closes when its slot starts.
 func (s *Server) invitationExpired(inv invitationDetails) (reason string, expired bool) {
 	switch effectiveStatus(inv.timing(), expiryMinutes(s.db), clubLocation(s.db), s.now()) {
-	case "invited":
+	case "invited", "sending":
 		return "", false
 	case "invalidated":
 		return "This time slot has already started", true
@@ -363,11 +369,13 @@ func (s *Server) invitationExpired(inv invitationDetails) (reason string, expire
 // the changes to its expiry timer and the student's invitation page, and the emails and
 // notifications that go with it. Callers only decide which invitations to change.
 
-// sendInvitation marks the invitation invited, and once committed emails it to the student
-// and starts its expiry timer. If the email can't be sent, the invitation becomes
-// email_failed (see invitationEmailFailed). Session-wide broadcasts are left to the caller,
-// which may send several. It also resends the email of an email_failed invitation: the
-// student gets a full expiry period from now.
+// sendInvitation marks the invitation sending and, once committed, emails it to the student.
+// Once the mail server has accepted the email the invitation is invited and its expiry period
+// starts (see markInvitationEmailSent); if the email can't be sent it becomes email_failed.
+// Meanwhile it doesn't expire, as the student has nothing yet, but it can be answered: the
+// email may arrive before the server hears it was accepted. Session-wide broadcasts are left
+// to the caller, which may send several. It also resends the email of an email_failed
+// invitation.
 func (t *txn) sendInvitation(invitationID int64) error {
 	inv, found, err := invitationByID(t.q, invitationID)
 	if err != nil {
@@ -377,8 +385,10 @@ func (t *txn) sendInvitation(invitationID int64) error {
 		return fmt.Errorf("invitation %d not found", invitationID)
 	}
 
+	// invited_at is when the student's turn was taken; it is set again once the email has
+	// gone out.
 	invitedAt := t.now.UTC().Format(time.DateTime) // the format of datetime('now')
-	if _, err := t.q.Exec("UPDATE invitations SET email_sent = 1, status = 'invited', invited_at = ? WHERE id = ?", invitedAt, invitationID); err != nil {
+	if _, err := t.q.Exec("UPDATE invitations SET status = 'sending', invited_at = ? WHERE id = ?", invitedAt, invitationID); err != nil {
 		return err
 	}
 
@@ -386,42 +396,97 @@ func (t *txn) sendInvitation(invitationID int64) error {
 		To: inv.StudentEmail, StudentName: inv.StudentName, Date: inv.SessionDate, Token: inv.Token,
 		ClubName: clubName(t.q), Locale: emailLocale(t.q),
 	}
-	deadline, hasDeadline := invitationDeadline(invitedAt, inv.SessionDate, inv.StartTime, expiryMinutes(t.q), clubLocation(t.q))
 	t.afterCommit(func(s *Server) {
 		if inv.Status == "email_failed" {
 			log.Printf("invite: invitation %d email resent: student %d, session %d", invitationID, inv.StudentID, inv.SessionID)
 		}
 
-		s.mailer.SendInvitation(params, func() { s.invitationEmailFailed(invitationID) })
-		if hasDeadline {
-			s.scheduleInvitationExpiry(invitationID, deadline)
-		}
+		s.mailer.SendInvitation(params, func(err error) { s.invitationEmailDone(invitationID, err) })
 	})
 
 	return nil
 }
 
-// invitationEmailFailed runs on the mailer's goroutine when an invitation email could not be
-// sent, and marks the invitation email_failed. Like a timer callback, it takes s.mu itself.
-func (s *Server) invitationEmailFailed(invitationID int64) {
+// invitationEmailDone runs on the mailer's goroutine once an invitation email has been sent
+// (sendErr nil) or has failed, and records the outcome. Like a timer callback, it takes s.mu
+// itself.
+func (s *Server) invitationEmailDone(invitationID int64, sendErr error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	// A panic here would end the process: nothing above the mailer's goroutine recovers it.
 	defer func() {
 		if p := recover(); p != nil {
-			log.Printf("invite: panic marking invitation %d email failed: %v\n%s", invitationID, p, debug.Stack())
+			log.Printf("invite: panic recording invitation %d email outcome: %v\n%s", invitationID, p, debug.Stack())
 		}
 	}()
 
-	if err := s.inTx(func(t *txn) error { return t.markInvitationEmailFailed(invitationID) }); err != nil {
-		log.Printf("invite: mark invitation %d email failed, rolled back: %v", invitationID, err)
+	mark := (*txn).markInvitationEmailSent
+	if sendErr != nil {
+		mark = (*txn).markInvitationEmailFailed
+	}
+
+	if err := s.inTx(func(t *txn) error { return mark(t, invitationID) }); err != nil {
+		log.Printf("invite: record invitation %d email outcome, rolled back: %v", invitationID, err)
 	}
 }
 
-// markInvitationEmailFailed moves an invited invitation whose email could not be sent to
-// email_failed. It keeps its spot but no longer expires, since the student never got it,
-// until the admin resends the email or withdraws the invitation.
+// markInvitationEmailSent records that the mail server accepted the invitation email: a
+// sending invitation becomes invited, and its expiry period starts now. If it was withdrawn while its email waited to be sent,
+// withdrawInvitation sent no withdrawal email, as the student hadn't been told about the
+// invitation yet; now they have, so it is sent here.
+func (t *txn) markInvitationEmailSent(invitationID int64) error {
+	inv, found, err := invitationByID(t.q, invitationID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		t.afterCommit(func(*Server) { log.Printf("invite: invitation %d email sent: it no longer exists", invitationID) })
+		return nil
+	}
+
+	switch inv.Status {
+	case "sending":
+		invitedAt := t.now.UTC().Format(time.DateTime) // the format of datetime('now')
+		if _, err := t.q.Exec("UPDATE invitations SET status = 'invited', invited_at = ? WHERE id = ?", invitedAt, invitationID); err != nil {
+			return err
+		}
+
+		// A slot that started while the email was being sent has its deadline behind it:
+		// the timer fires at once and invalidates the invitation.
+		deadline, hasDeadline := invitationDeadline(invitedAt, inv.SessionDate, inv.StartTime, expiryMinutes(t.q), clubLocation(t.q))
+		t.afterCommit(func(s *Server) {
+			var expiresAt *time.Time
+			if hasDeadline {
+				s.scheduleInvitationExpiry(invitationID, deadline)
+				d := deadline.UTC()
+				expiresAt = &d
+			}
+
+			s.broadcastSessionInvitation(inv.SessionID, invitationID, map[string]any{"status": "invited", "expires_at": expiresAt})
+			s.broadcastSessionCounts(inv.SessionID)
+		})
+	case "withdrawn":
+		params := email.SessionParams{
+			To: inv.StudentEmail, StudentName: inv.StudentName, Date: inv.SessionDate,
+			StartTime: inv.StartTime, DisciplineName: inv.DisciplineName,
+			ClubName: clubName(t.q), Locale: emailLocale(t.q),
+		}
+		t.afterCommit(func(s *Server) {
+			log.Printf("invite: invitation %d email sent after it was withdrawn: sending the withdrawal email", invitationID)
+			s.mailer.SendWithdrawal(params)
+		})
+	default:
+		// Answered or expired while the email was being sent.
+		t.afterCommit(func(*Server) { log.Printf("invite: invitation %d email sent: left %s", invitationID, inv.Status) })
+	}
+
+	return nil
+}
+
+// markInvitationEmailFailed moves a sending invitation whose email could not be sent to
+// email_failed. It keeps its spot, without expiring, since the student never got it, until
+// the admin resends the email or withdraws the invitation.
 func (t *txn) markInvitationEmailFailed(invitationID int64) error {
 	inv, found, err := invitationByID(t.q, invitationID)
 	if err != nil {
@@ -433,22 +498,20 @@ func (t *txn) markInvitationEmailFailed(invitationID int64) error {
 	}
 
 	// Changed while the email was being sent: withdrawn, expired, ...
-	if inv.Status != "invited" {
+	if inv.Status != "sending" {
 		t.afterCommit(func(*Server) {
 			log.Printf("invite: invitation %d email failed: left %s", invitationID, inv.Status)
 		})
 		return nil
 	}
 
-	// email_sent = 0: withdrawing it later sends no withdrawal email.
-	if _, err := t.q.Exec("UPDATE invitations SET status = 'email_failed', email_sent = 0 WHERE id = ?", invitationID); err != nil {
+	if _, err := t.q.Exec("UPDATE invitations SET status = 'email_failed' WHERE id = ?", invitationID); err != nil {
 		return err
 	}
 
 	t.afterCommit(func(s *Server) {
 		log.Printf("invite: invitation %d email failed: student %d, session %d", invitationID, inv.StudentID, inv.SessionID)
-		s.cancelInvitationExpiry(invitationID)
-		s.broadcastSessionInvitation(inv.SessionID, invitationID, map[string]any{"status": "email_failed", "expires_at": nil})
+		s.broadcastSessionInvitation(inv.SessionID, invitationID, map[string]any{"status": "email_failed"})
 		s.broadcastSessionCounts(inv.SessionID)
 	})
 
@@ -458,8 +521,9 @@ func (t *txn) markInvitationEmailFailed(invitationID int64) error {
 // withdrawInvitation takes an active invitation out of its session on the admin's behalf. One
 // that isn't sent yet (scheduled) only exists in the plan, so it is deleted, and a session
 // left without invitations goes back to draft. Any other gets the status withdrawn and, if
-// it was emailed, the student is told. Session-wide broadcasts are left to the caller, which
-// may withdraw several.
+// the student knows about it (invited, confirmed), is told. One still sending is told once
+// its email has gone out (see markInvitationEmailSent); one whose email failed never is.
+// Session-wide broadcasts are left to the caller, which may withdraw several.
 func (t *txn) withdrawInvitation(invitationID int64) error {
 	inv, found, err := invitationByID(t.q, invitationID)
 	if err != nil {
@@ -490,12 +554,37 @@ func (t *txn) withdrawInvitation(invitationID int64) error {
 	t.afterCommit(func(s *Server) {
 		s.cancelInvitationExpiry(inv.ID)
 		s.broadcastInvitation(inv.Token, "withdrawn")
-		if inv.EmailSent != 0 {
+		if inv.Status == "invited" || inv.Status == "confirmed" {
 			s.mailer.SendWithdrawal(params)
 		}
 	})
 
 	return nil
+}
+
+// failUnsentInvitations marks invitations whose email was still waiting to be sent when the
+// server last stopped as email_failed: the mailer's queue lives in memory, so they will never
+// be sent. Call it on startup, before rehydrateTimers.
+func (s *Server) failUnsentInvitations() {
+	unsent, err := db.Many[int64](s.db, `
+		SELECT inv.id
+		FROM invitations inv
+		JOIN training_sessions ts ON ts.id = inv.session_id
+		WHERE inv.status = 'sending'`)
+	if err != nil {
+		log.Printf("invite: find unsent invitations: %v", err)
+		return
+	}
+
+	if len(unsent) > 0 {
+		log.Printf("invite: %d invitation email(s) were not sent before the server stopped", len(unsent))
+	}
+
+	for _, id := range unsent {
+		if err := s.inTx(func(t *txn) error { return t.markInvitationEmailFailed(id) }); err != nil {
+			log.Printf("invite: mark invitation %d email failed, rolled back: %v", id, err)
+		}
+	}
 }
 
 // expireInvitation runs when an invitation's expiry timer fires. An invitation whose slot

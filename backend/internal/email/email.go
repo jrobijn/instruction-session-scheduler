@@ -37,6 +37,9 @@ type Mailer struct {
 
 	// rootCAs, when set (tests), replaces the system roots for verifying the SMTP server.
 	rootCAs *x509.CertPool
+
+	// background counts the sends and callbacks still running; see Wait.
+	background sync.WaitGroup
 }
 
 func New(cfg Config) *Mailer {
@@ -55,13 +58,30 @@ func NewCapturing(cfg Config, capture func(to, subject, text, html string) error
 	return &Mailer{cfg: cfg, capture: capture}
 }
 
-// deliver sends in the background and logs failures; callers never see SMTP errors, but
-// failed, if not nil, is called after a failed send. It always runs on another goroutine, so
-// it may take locks the caller holds. send makes the emails go out one after another.
-func (m *Mailer) deliver(to, subject, text, htmlBody string, previewLines []string, failed func()) {
+// Wait blocks until every email handed to the mailer so far has been sent or has failed and
+// its callback has returned. Tests use it to see the outcome of the emails a request sent.
+func (m *Mailer) Wait() {
+	m.background.Wait()
+}
+
+// inBackground runs f on its own goroutine, counted for Wait.
+func (m *Mailer) inBackground(f func()) {
+	m.background.Add(1)
+	go func() {
+		defer m.background.Done()
+		f()
+	}()
+}
+
+// deliver sends in the background and logs failures; callers never see SMTP errors. done, if
+// not nil, is called with the outcome: nil once the server has accepted the email (or it was
+// logged, without SMTP), else why it failed. It always runs on another goroutine, so it may
+// take locks the caller holds. send makes the emails go out one after another.
+func (m *Mailer) deliver(to, subject, text, htmlBody string, previewLines []string, done func(error)) {
 	if m.capture != nil {
-		if err := m.capture(to, subject, text, htmlBody); err != nil && failed != nil {
-			go failed()
+		err := m.capture(to, subject, text, htmlBody)
+		if done != nil {
+			m.inBackground(func() { done(err) })
 		}
 
 		return
@@ -82,10 +102,14 @@ func (m *Mailer) deliver(to, subject, text, htmlBody string, previewLines []stri
 			}
 		}
 
+		if done != nil {
+			m.inBackground(func() { done(nil) })
+		}
+
 		return
 	}
 
-	go func() {
+	m.inBackground(func() {
 		// A panic in this goroutine would end the process; nothing above it recovers.
 		defer func() {
 			if p := recover(); p != nil {
@@ -93,17 +117,17 @@ func (m *Mailer) deliver(to, subject, text, htmlBody string, previewLines []stri
 			}
 		}()
 
-		if err := m.send(to, subject, text, htmlBody); err != nil {
+		err := m.send(to, subject, text, htmlBody)
+		if err != nil {
 			log.Printf("email: send to %s (%q) failed: %v", to, subject, err)
-			if failed != nil {
-				failed()
-			}
-
-			return
+		} else {
+			log.Printf("email: sent to %s: %s", to, subject)
 		}
 
-		log.Printf("email: sent to %s: %s", to, subject)
-	}()
+		if done != nil {
+			done(err)
+		}
+	})
 }
 
 var nonAlnum = regexp.MustCompile(`(?i)[^a-z0-9]+`)
@@ -114,9 +138,9 @@ type InvitationParams struct {
 	To, StudentName, Date, Token, ClubName, Locale string
 }
 
-// SendInvitation emails the invitation in the background. failed, if not nil, is called on
-// another goroutine when the email could not be sent.
-func (m *Mailer) SendInvitation(p InvitationParams, failed func()) {
+// SendInvitation emails the invitation in the background. done, if not nil, is called on
+// another goroutine with the outcome: nil once it is sent, else why it failed.
+func (m *Mailer) SendInvitation(p InvitationParams, done func(error)) {
 	locale := orEN(p.Locale)
 	s := For(locale)
 	url := m.frontendURL() + "/invitation/" + p.Token
@@ -137,7 +161,7 @@ func (m *Mailer) SendInvitation(p InvitationParams, failed func()) {
 	m.deliver(p.To, subject, text, body, []string{
 		fmt.Sprintf("📧 [Email Preview] To: %s | Subject: %s", p.To, subject),
 		"   Link: " + url,
-	}, failed)
+	}, done)
 }
 
 // SessionParams describe the session in confirmation and cancellation emails.

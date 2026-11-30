@@ -32,7 +32,7 @@ WITH queue_turns AS (
     MAX(datetime(i.invited_at)) AS last_invited_at
   FROM invitations i
   JOIN training_sessions ts ON ts.id = i.session_id
-  WHERE i.status IN ('scheduled', 'invited', 'email_failed', 'confirmed')
+  WHERE i.status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')
   GROUP BY i.student_id
 ),
 queue_events AS (

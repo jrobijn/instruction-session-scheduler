@@ -195,9 +195,15 @@ func TestMigrateInvitationStatuses(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The rows survive the rebuild, notifications included, and the new status is allowed.
-	if _, err := d.Exec("UPDATE invitations SET status = 'email_failed' WHERE id = 7"); err != nil {
-		t.Fatalf("email_failed refused: %v", err)
+	// The rows survive the rebuild, notifications included, and the new statuses are allowed.
+	for _, st := range []string{"sending", "email_failed"} {
+		if _, err := d.Exec("UPDATE invitations SET status = ? WHERE id = 7", st); err != nil {
+			t.Fatalf("%s refused: %v", st, err)
+		}
+	}
+
+	if _, err := d.Exec("SELECT email_sent FROM invitations"); err == nil {
+		t.Fatal("email_sent still exists")
 	}
 
 	var status string
@@ -218,16 +224,17 @@ func TestMigrateInvitationStatuses(t *testing.T) {
 		t.Fatal("invitation for a missing session accepted: foreign keys are off")
 	}
 
-	// Down turns email_failed back into invited, and withdrawn into admin_cancelled.
+	// Down turns email_failed back into invited (unsent), and withdrawn into admin_cancelled.
 	if _, err := provider.DownTo(ctx, 4); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := d.QueryRow("SELECT status FROM invitations WHERE id = 7").Scan(&status); err != nil || status != "invited" {
-		t.Fatalf("after down, status = %q (%v), want invited", status, err)
+	var sent int
+	if err := d.QueryRow("SELECT status, email_sent FROM invitations WHERE id = 7").Scan(&status, &sent); err != nil || status != "invited" || sent != 0 {
+		t.Fatalf("after down, status = %q, email_sent = %d (%v); want invited, 0", status, sent, err)
 	}
-	if err := d.QueryRow("SELECT status FROM invitations WHERE id = 8").Scan(&status); err != nil || status != "admin_cancelled" {
-		t.Fatalf("after down, withdrawn invitation = %q (%v), want admin_cancelled", status, err)
+	if err := d.QueryRow("SELECT status, email_sent FROM invitations WHERE id = 8").Scan(&status, &sent); err != nil || status != "admin_cancelled" || sent != 1 {
+		t.Fatalf("after down, withdrawn invitation = %q, email_sent = %d (%v); want admin_cancelled, 1", status, sent, err)
 	}
 	if err := d.QueryRow("SELECT COUNT(*) FROM notifications WHERE invitation_id = 7").Scan(&notifications); err != nil || notifications != 1 {
 		t.Fatalf("after down, %d notifications for the invitation (%v), want 1", notifications, err)

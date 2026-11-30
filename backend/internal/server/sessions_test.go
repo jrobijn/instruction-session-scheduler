@@ -108,7 +108,7 @@ func TestListSessions(t *testing.T) {
 	}
 
 	for k, want := range map[string]any{
-		"instructor_count": 1.0, "invitation_count": 2.0, "confirmed_count": 1.0, "email_failed_count": 0.0, "total_slots": 2.0, "timetable_name": "Timetable",
+		"instructor_count": 1.0, "invitation_count": 2.0, "confirmed_count": 1.0, "email_failed_count": 0.0, "sending_count": 0.0, "total_slots": 2.0, "timetable_name": "Timetable",
 	} {
 		if list[0][k] != want {
 			t.Errorf("%s = %v, want %v", k, list[0][k], want)
@@ -415,7 +415,7 @@ func TestSendInvitations(t *testing.T) {
 		}
 
 		inv := f.row("SELECT * FROM invitations WHERE student_id = ?", sid)
-		if inv["status"] != "invited" || inv["email_sent"] != int64(1) {
+		if inv["status"] != "invited" {
 			t.Fatalf("invitation after sending: %v", inv)
 		}
 		if !strings.Contains(mail[0].Text, inv["token"].(string)) {
