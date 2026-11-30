@@ -379,13 +379,36 @@ export default function SessionDetailPage() {
     }
   };
 
-  const adminCancelInvitation = async (invitationId: number) => {
-    if (!await confirm({ title: t.adminCancelInvitation, message: t.confirmAdminCancel, confirmLabel: t.adminCancelInvitation, danger: true })) return;
+  const adminCancelInvitation = async (inv: Invitation) => {
+    const message = inv.status === 'email_failed' ? t.confirmAdminCancelUnsent : t.confirmAdminCancel;
+    if (!await confirm({ title: t.adminCancelInvitation, message, confirmLabel: t.adminCancelInvitation, danger: true })) return;
     try {
-      await api.adminCancelInvitation(Number(id), invitationId);
+      await api.adminCancelInvitation(Number(id), inv.id);
       load();
     } catch (err: any) {
       toast(err.message);
+    }
+  };
+
+  const resendInvitation = async (invitationId: number) => {
+    try {
+      await api.resendInvitation(Number(id), invitationId);
+      load();
+    } catch (err: any) {
+      toast(err.message);
+    }
+  };
+
+  const resendFailedInvitations = async () => {
+    setActionLoading('resending');
+    try {
+      const result = await api.resendFailedInvitations(Number(id));
+      if (result.sent === 0) toast(t.noEmailsResent, 'info');
+      load();
+    } catch (err: any) {
+      toast(err.message);
+    } finally {
+      setActionLoading('');
     }
   };
 
@@ -459,6 +482,7 @@ export default function SessionDetailPage() {
   const expired = session.invitations.filter(i => i.status === 'expired').length;
   const invalidated = session.invitations.filter(i => i.status === 'invalidated').length;
   const invited = session.invitations.filter(i => i.status === 'invited').length;
+  const emailFailed = session.invitations.filter(i => i.status === 'email_failed').length;
   const scheduled = session.invitations.filter(i => i.status === 'scheduled').length;
 
   // Build schedule grid: timeslots as rows, instructors as columns
@@ -966,18 +990,32 @@ export default function SessionDetailPage() {
 
       {(session.invitations.length > 0 || (canEdit && session.timeslots.length > 0 && session.instructors.length > 0)) && (
         <Card title={t.invitationsCount(session.invitations.length)} flush>
-          <div className={styles.summary}>
+          <Stack gap={3} className={styles.summary}>
+            {emailFailed > 0 && session.status === 'invitations_sent' && (
+              <Alert
+                tone="danger"
+                title={t.emailFailedTitle(emailFailed)}
+                action={(
+                  <Button size="sm" icon={<RefreshCw />} onClick={resendFailedInvitations} disabled={busy('resending')}>
+                    {t.resendAllEmails}
+                  </Button>
+                )}
+              >
+                {t.emailFailedHint}
+              </Alert>
+            )}
             <Row gap={2} wrap>
               <Badge tone="success" icon={false}>{t.summaryConfirmed(confirmed)}</Badge>
               <Badge tone="warning" icon={false}>{t.summaryInvited(invited)}</Badge>
               {scheduled > 0 && <Badge icon={false}>{t.summaryScheduled(scheduled)}</Badge>}
+              {emailFailed > 0 && <Badge tone="danger" icon={false}>{t.summaryEmailFailed(emailFailed)}</Badge>}
               <Badge tone="danger" icon={false}>{t.summaryDeclined(declined)}</Badge>
               {cancelled > 0 && <Badge tone="danger" icon={false}>{t.summaryCancelled(cancelled)}</Badge>}
               {adminCancelled > 0 && <Badge tone="danger" icon={false}>{t.summaryWithdrawn(adminCancelled)}</Badge>}
               {expired > 0 && <Badge tone="danger" icon={false}>{t.summaryExpired(expired)}</Badge>}
               {invalidated > 0 && <Badge tone="danger" icon={false}>{t.summaryInvalidated(invalidated)}</Badge>}
             </Row>
-          </div>
+          </Stack>
           <Table embedded>
             <thead>
               <tr>
@@ -1049,13 +1087,18 @@ export default function SessionDetailPage() {
                                 />
                               </Tooltip>
                             )}
+                            {inv.status === 'email_failed' && session.status === 'invitations_sent' && (
+                              <Tooltip content={t.resendEmail}>
+                                <Button variant="ghost" size="sm" icon={<RefreshCw />} aria-label={t.resendEmail} onClick={() => resendInvitation(inv.id)} />
+                              </Tooltip>
+                            )}
                             {isActive && (canEdit ? (
                               <Tooltip content={t.remove}>
                                 <Button variant="ghost" size="sm" icon={<X />} aria-label={t.remove} onClick={() => removeInvitation(inv.id)} />
                               </Tooltip>
                             ) : (
                               <Tooltip content={t.adminCancelInvitation}>
-                                <Button variant="ghost" size="sm" icon={<Ban />} aria-label={t.adminCancelInvitation} onClick={() => adminCancelInvitation(inv.id)} />
+                                <Button variant="ghost" size="sm" icon={<Ban />} aria-label={t.adminCancelInvitation} onClick={() => adminCancelInvitation(inv)} />
                               </Tooltip>
                             ))}
                           </Row>

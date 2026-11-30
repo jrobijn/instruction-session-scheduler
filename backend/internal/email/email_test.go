@@ -22,11 +22,11 @@ func TestEmailHTML(t *testing.T) {
 	}{
 		{"invitation", "en", "Instruction Session Invitation — " + club, "Friday, 16 October 2026", "http://example.test/invitation/tok-inv",
 			func(m *Mailer, l string) {
-				m.SendInvitation(InvitationParams{To: "x@y.z", StudentName: student, Date: "2026-10-16", Token: "tok-inv", ClubName: club, Locale: l})
+				m.SendInvitation(InvitationParams{To: "x@y.z", StudentName: student, Date: "2026-10-16", Token: "tok-inv", ClubName: club, Locale: l}, nil)
 			}},
 		{"invitation", "nl", "Uitnodiging instructiesessie — " + club, "vrijdag 16 oktober 2026", "http://example.test/invitation/tok-inv",
 			func(m *Mailer, l string) {
-				m.SendInvitation(InvitationParams{To: "x@y.z", StudentName: student, Date: "2026-10-16", Token: "tok-inv", ClubName: club, Locale: l})
+				m.SendInvitation(InvitationParams{To: "x@y.z", StudentName: student, Date: "2026-10-16", Token: "tok-inv", ClubName: club, Locale: l}, nil)
 			}},
 		{"confirmation", "en", "Instruction Session Confirmed — " + club, "Friday, 16 October 2026", "http://example.test/invitation/tok-conf",
 			func(m *Mailer, l string) { p := session; p.Locale = l; m.SendConfirmation(p, "tok-conf") }},
@@ -46,7 +46,7 @@ func TestEmailHTML(t *testing.T) {
 		t.Run(c.name+"/"+c.locale, func(t *testing.T) {
 			var subject, body string
 			m := &Mailer{cfg: Config{FrontendURL: "http://example.test"}}
-			m.capture = func(_, s, _, h string) { subject, body = s, h }
+			m.capture = func(_, s, _, h string) error { subject, body = s, h; return nil }
 			c.send(m, c.locale)
 
 			if subject != c.subject {
@@ -97,7 +97,7 @@ func TestEmailHTML(t *testing.T) {
 
 func TestEmailText(t *testing.T) {
 	var text string
-	m := &Mailer{capture: func(_, _, tx, _ string) { text = tx }}
+	m := &Mailer{capture: func(_, _, tx, _ string) error { text = tx; return nil }}
 	m.SendConfirmation(SessionParams{StudentName: "Jan", Date: "2026-01-04", StartTime: "19:30", DisciplineName: "Revolver", ClubName: "Club", Locale: "en"}, "t")
 	want := "Hi Jan,\n\nYour attendance has been confirmed for the instruction session at Club.\n\n" +
 		"Date: Sunday, 4 January 2026\nTime: 19:30\nDiscipline: Revolver\n\n" +

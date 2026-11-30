@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CalendarDays, Mail, Plus } from 'lucide-react';
+import { CalendarDays, Mail, MailX, Plus } from 'lucide-react';
 import { api, API_BASE } from '../api';
 import { useT, getLocale } from '../i18n';
 import {
   ActionMenu, Alert, Badge, Button, DateInput, Dialog, EmptyState, Field,
-  Page, PageHeader, Row, Select, Stack, Table, Text, useConfirm, useToast,
+  Page, PageHeader, Row, Select, Stack, Table, Text, Tooltip, useConfirm, useToast,
 } from '../ui';
 import { SessionStatusBadge } from '../components/StatusBadges';
 import styles from './SessionsPage.module.css';
@@ -19,6 +19,7 @@ interface Session {
   instructor_count: number;
   invitation_count: number;
   confirmed_count: number;
+  email_failed_count: number;
   total_slots: number;
 }
 
@@ -70,7 +71,7 @@ export default function SessionsPage() {
       const data = JSON.parse(e.data);
       setSessions(prev => prev.map(s =>
         s.id === data.session_id
-          ? { ...s, invitation_count: data.invitation_count, confirmed_count: data.confirmed_count }
+          ? { ...s, invitation_count: data.invitation_count, confirmed_count: data.confirmed_count, email_failed_count: data.email_failed_count }
           : s
       ));
     });
@@ -170,6 +171,13 @@ export default function SessionsPage() {
                         <Badge mono tone={isFull ? 'success' : 'warning'} icon={false}>
                           {s.confirmed_count}/{s.total_slots}
                         </Badge>
+                      )}
+                      {s.status === 'invitations_sent' && s.email_failed_count > 0 && (
+                        <Tooltip content={t.emailFailedTitle(s.email_failed_count)}>
+                          <span tabIndex={0} aria-label={t.emailFailedTitle(s.email_failed_count)}>
+                            <Badge mono tone="danger" icon={<MailX />}>{s.email_failed_count}</Badge>
+                          </span>
+                        </Tooltip>
                       )}
                     </Row>
                   </td>

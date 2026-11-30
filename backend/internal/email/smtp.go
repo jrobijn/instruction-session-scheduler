@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -73,7 +74,12 @@ func (m *Mailer) send(toRaw, subject, text, htmlBody string) error {
 		return err
 	}
 
-	return c.Quit()
+	// The server has accepted the message: a failed QUIT doesn't make the send fail.
+	if err := c.Quit(); err != nil {
+		log.Printf("email: quit after sending to %s: %v", to.Address, err)
+	}
+
+	return nil
 }
 
 // buildMessage takes parsed addresses so the From and To headers are always well-formed:

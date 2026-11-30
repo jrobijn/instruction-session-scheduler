@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { CalendarClock, ChevronsUp, Clock, Send, Timer } from 'lucide-react';
+import { CalendarClock, ChevronsUp, Clock, MailX, Send, Timer } from 'lucide-react';
 import { useT } from '../i18n';
 import { Badge, Row, Tooltip, type Tone } from '../ui';
 import styles from './StatusBadges.module.css';
@@ -15,6 +15,7 @@ const sessionStatus: Record<string, { tone: Tone; icon?: ReactNode }> = {
 const invitationStatus: Record<string, { tone: Tone; icon?: ReactNode }> = {
   scheduled: { tone: 'neutral', icon: <CalendarClock /> },
   invited: { tone: 'warning', icon: <Clock /> },
+  email_failed: { tone: 'danger', icon: <MailX /> },
   confirmed: { tone: 'success' },
   declined: { tone: 'danger' },
   cancelled: { tone: 'danger' },

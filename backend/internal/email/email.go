@@ -31,8 +31,9 @@ type Mailer struct {
 	// parallel logins on the club's mail server.
 	sending sync.Mutex
 
-	// capture, when set (tests), receives every email instead of it being sent or logged.
-	capture func(to, subject, text, html string)
+	// capture, when set (tests), receives every email instead of it being sent or logged. An
+	// error it returns counts as a failed send.
+	capture func(to, subject, text, html string) error
 
 	// rootCAs, when set (tests), replaces the system roots for verifying the SMTP server.
 	rootCAs *x509.CertPool
@@ -48,16 +49,21 @@ func New(cfg Config) *Mailer {
 }
 
 // NewCapturing returns a Mailer that hands every email to capture instead of sending or
-// logging it. It is meant for tests of packages that send email.
-func NewCapturing(cfg Config, capture func(to, subject, text, html string)) *Mailer {
+// logging it; an error capture returns counts as a failed send. It is meant for tests of
+// packages that send email.
+func NewCapturing(cfg Config, capture func(to, subject, text, html string) error) *Mailer {
 	return &Mailer{cfg: cfg, capture: capture}
 }
 
-// deliver sends in the background and only logs failures: callers never see SMTP errors.
-// send makes the emails go out one after another.
-func (m *Mailer) deliver(to, subject, text, htmlBody string, previewLines []string) {
+// deliver sends in the background and logs failures; callers never see SMTP errors, but
+// failed, if not nil, is called after a failed send. It always runs on another goroutine, so
+// it may take locks the caller holds. send makes the emails go out one after another.
+func (m *Mailer) deliver(to, subject, text, htmlBody string, previewLines []string, failed func()) {
 	if m.capture != nil {
-		m.capture(to, subject, text, htmlBody)
+		if err := m.capture(to, subject, text, htmlBody); err != nil && failed != nil {
+			go failed()
+		}
+
 		return
 	}
 
@@ -89,6 +95,10 @@ func (m *Mailer) deliver(to, subject, text, htmlBody string, previewLines []stri
 
 		if err := m.send(to, subject, text, htmlBody); err != nil {
 			log.Printf("email: send to %s (%q) failed: %v", to, subject, err)
+			if failed != nil {
+				failed()
+			}
+
 			return
 		}
 
@@ -104,7 +114,9 @@ type InvitationParams struct {
 	To, StudentName, Date, Token, ClubName, Locale string
 }
 
-func (m *Mailer) SendInvitation(p InvitationParams) {
+// SendInvitation emails the invitation in the background. failed, if not nil, is called on
+// another goroutine when the email could not be sent.
+func (m *Mailer) SendInvitation(p InvitationParams, failed func()) {
 	locale := orEN(p.Locale)
 	s := For(locale)
 	url := m.frontendURL() + "/invitation/" + p.Token
@@ -125,7 +137,7 @@ func (m *Mailer) SendInvitation(p InvitationParams) {
 	m.deliver(p.To, subject, text, body, []string{
 		fmt.Sprintf("📧 [Email Preview] To: %s | Subject: %s", p.To, subject),
 		"   Link: " + url,
-	})
+	}, failed)
 }
 
 // SessionParams describe the session in confirmation and cancellation emails.
@@ -155,7 +167,7 @@ func (m *Mailer) SendConfirmation(p SessionParams, token string) {
 	m.deliver(p.To, subject, text, body, []string{
 		fmt.Sprintf("📧 [Confirmation Email Preview] To: %s | Subject: %s", p.To, subject),
 		"   Cancel link: " + url,
-	})
+	}, nil)
 }
 
 func (m *Mailer) SendCancellation(p SessionParams) {
@@ -184,7 +196,7 @@ func (m *Mailer) sendCancellationLike(p SessionParams, subject, bodyHTML, bodyTe
 	}, ""))
 	text := f(s.Greeting, p.StudentName) + "\n\n" + bodyText + "\n\n" +
 		sessionText(s, date, p.StartTime, p.DisciplineName) + "\n" + s.BestRegards + "\n" + p.ClubName
-	m.deliver(p.To, subject, text, body, []string{fmt.Sprintf("%s To: %s | Subject: %s", previewLabel, p.To, subject)})
+	m.deliver(p.To, subject, text, body, []string{fmt.Sprintf("%s To: %s | Subject: %s", previewLabel, p.To, subject)}, nil)
 }
 
 func (m *Mailer) frontendURL() string {

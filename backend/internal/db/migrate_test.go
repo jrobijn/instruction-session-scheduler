@@ -163,3 +163,62 @@ func TestMigrateMovesInviteNextToStudents(t *testing.T) {
 		t.Fatalf("after down, student_groups.invite_next_at = %v (%v)", a, err)
 	}
 }
+
+func TestMigrateAddsEmailFailedStatus(t *testing.T) {
+	d, _ := openTemp(t)
+	ctx := context.Background()
+	provider, err := goose.NewProvider(goose.DialectSQLite3, d.DB.DB, migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, q := range []string{
+		"INSERT INTO timetables (id, name) VALUES (1, 'T')",
+		"INSERT INTO timeslots (id, timetable_id, start_time) VALUES (1, 1, '18:00')",
+		"INSERT INTO training_sessions (id, date, timetable_id) VALUES (1, '2030-01-07', 1)",
+		"INSERT INTO instructors (id, first_name, last_name, email) VALUES (1, 'I', 'X', 'i@example.com')",
+		"INSERT INTO session_slots (id, session_id, instructor_id) VALUES (1, 1, 1)",
+		"INSERT INTO students (id, first_name, last_name, email) VALUES (1, 'A', 'X', 'a@example.com')",
+		"INSERT INTO invitations (id, session_id, student_id, timeslot_id, slot_id, token, status, email_sent) VALUES (7, 1, 1, 1, 1, 'tok', 'invited', 1)",
+		"INSERT INTO notifications (type, invitation_id, session_id, session_date) VALUES ('invitation_confirmed', 7, 1, '2030-01-07')",
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := provider.UpTo(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+
+	// The rows survive the rebuild, notifications included, and the new status is allowed.
+	if _, err := d.Exec("UPDATE invitations SET status = 'email_failed' WHERE id = 7"); err != nil {
+		t.Fatalf("email_failed refused: %v", err)
+	}
+
+	var notifications int
+	if err := d.QueryRow("SELECT COUNT(*) FROM notifications WHERE invitation_id = 7").Scan(&notifications); err != nil || notifications != 1 {
+		t.Fatalf("%d notifications for the invitation (%v), want 1", notifications, err)
+	}
+
+	// Foreign keys are enforced again.
+	if _, err := d.Exec("INSERT INTO invitations (session_id, student_id, timeslot_id, slot_id, token) VALUES (99, 1, 1, 1, 'x')"); err == nil {
+		t.Fatal("invitation for a missing session accepted: foreign keys are off")
+	}
+
+	// Down turns email_failed back into invited.
+	if _, err := provider.DownTo(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+
+	var status string
+	if err := d.QueryRow("SELECT status FROM invitations WHERE id = 7").Scan(&status); err != nil || status != "invited" {
+		t.Fatalf("after down, status = %q (%v), want invited", status, err)
+	}
+	if err := d.QueryRow("SELECT COUNT(*) FROM notifications WHERE invitation_id = 7").Scan(&notifications); err != nil || notifications != 1 {
+		t.Fatalf("after down, %d notifications for the invitation (%v), want 1", notifications, err)
+	}
+}

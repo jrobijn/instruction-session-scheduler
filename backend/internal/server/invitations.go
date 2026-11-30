@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"github.com/jrobijn/instruction-session-scheduler/backend/internal/db"
@@ -98,6 +99,12 @@ func (s *Server) invitationRoutes() {
 		minutes, loc := expiryMinutes(s.db), clubLocation(s.db)
 		timing := inv.timing()
 		status := effectiveStatus(timing, minutes, loc, s.now())
+
+		// To the student, an invitation whose email failed is one that hasn't been sent yet.
+		if status == "email_failed" {
+			status = "scheduled"
+		}
+
 		var expiresAt *time.Time
 		if status == "invited" {
 			if d, ok := invitationDeadline(timing.InvitedAt, timing.SessionDate, timing.StartTime, minutes, loc); ok {
@@ -357,8 +364,10 @@ func (s *Server) invitationExpired(inv invitationDetails) (reason string, expire
 // notifications that go with it. Callers only decide which invitations to change.
 
 // sendInvitation marks the invitation invited, and once committed emails it to the student
-// and starts its expiry timer. Session-wide broadcasts are left to the caller, which may send
-// several.
+// and starts its expiry timer. If the email can't be sent, the invitation becomes
+// email_failed (see invitationEmailFailed). Session-wide broadcasts are left to the caller,
+// which may send several. It also resends the email of an email_failed invitation: the
+// student gets a full expiry period from now.
 func (t *txn) sendInvitation(invitationID int64) error {
 	inv, found, err := invitationByID(t.q, invitationID)
 	if err != nil {
@@ -379,10 +388,68 @@ func (t *txn) sendInvitation(invitationID int64) error {
 	}
 	deadline, hasDeadline := invitationDeadline(invitedAt, inv.SessionDate, inv.StartTime, expiryMinutes(t.q), clubLocation(t.q))
 	t.afterCommit(func(s *Server) {
-		s.mailer.SendInvitation(params)
+		if inv.Status == "email_failed" {
+			log.Printf("invite: invitation %d email resent: student %d, session %d", invitationID, inv.StudentID, inv.SessionID)
+		}
+
+		s.mailer.SendInvitation(params, func() { s.invitationEmailFailed(invitationID) })
 		if hasDeadline {
 			s.scheduleInvitationExpiry(invitationID, deadline)
 		}
+	})
+
+	return nil
+}
+
+// invitationEmailFailed runs on the mailer's goroutine when an invitation email could not be
+// sent, and marks the invitation email_failed. Like a timer callback, it takes s.mu itself.
+func (s *Server) invitationEmailFailed(invitationID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// A panic here would end the process: nothing above the mailer's goroutine recovers it.
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("invite: panic marking invitation %d email failed: %v\n%s", invitationID, p, debug.Stack())
+		}
+	}()
+
+	if err := s.inTx(func(t *txn) error { return t.markInvitationEmailFailed(invitationID) }); err != nil {
+		log.Printf("invite: mark invitation %d email failed, rolled back: %v", invitationID, err)
+	}
+}
+
+// markInvitationEmailFailed moves an invited invitation whose email could not be sent to
+// email_failed. It keeps its spot but no longer expires, since the student never got it,
+// until the admin resends the email or withdraws the invitation.
+func (t *txn) markInvitationEmailFailed(invitationID int64) error {
+	inv, found, err := invitationByID(t.q, invitationID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		t.afterCommit(func(*Server) { log.Printf("invite: invitation %d email failed: it no longer exists", invitationID) })
+		return nil
+	}
+
+	// Changed while the email was being sent: withdrawn, expired, ...
+	if inv.Status != "invited" {
+		t.afterCommit(func(*Server) {
+			log.Printf("invite: invitation %d email failed: left %s", invitationID, inv.Status)
+		})
+		return nil
+	}
+
+	// email_sent = 0: withdrawing it later sends no cancellation email.
+	if _, err := t.q.Exec("UPDATE invitations SET status = 'email_failed', email_sent = 0 WHERE id = ?", invitationID); err != nil {
+		return err
+	}
+
+	t.afterCommit(func(s *Server) {
+		log.Printf("invite: invitation %d email failed: student %d, session %d", invitationID, inv.StudentID, inv.SessionID)
+		s.cancelInvitationExpiry(invitationID)
+		s.broadcastSessionInvitation(inv.SessionID, invitationID, map[string]any{"status": "email_failed", "expires_at": nil})
+		s.broadcastSessionCounts(inv.SessionID)
 	})
 
 	return nil

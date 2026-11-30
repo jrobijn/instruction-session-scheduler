@@ -394,3 +394,230 @@ func TestSkippedExpiryIsLogged(t *testing.T) {
 	f.expire(a)
 	wantLines(t, logs.take(), fmt.Sprintf("invite: invitation %d not expired: it is confirmed\n", a))
 }
+
+// --- failed emails ----------------------------------------------------------------------
+
+// failedPair is invitedPair where the invitation emails to A (18:00) and B (19:00) fail.
+// It waits until both invitations are email_failed.
+func failedPair(t *testing.T) *scheduleFixture {
+	t.Helper()
+	f := newScheduleFixture(t, []string{"18:00", "19:00"}, 1)
+	g := f.groupIn("Juniors", 100)
+	for _, n := range []string{"A", "B", "C", "D"} {
+		id := f.student(n, g)
+		if n == "A" || n == "B" {
+			f.failMailTo(f.studentEmail(id), true)
+		}
+	}
+
+	f.sendInvitations()
+	f.waitForStatus("A", "email_failed")
+	f.waitForStatus("B", "email_failed")
+	return f
+}
+
+// waitForStatus waits until the named student's invitation has the stored status: a failed
+// email is reported on another goroutine.
+func (f *scheduleFixture) waitForStatus(firstName, want string) {
+	f.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for st := f.statusOf(firstName); st != want; st = f.statusOf(firstName) {
+		if time.Now().After(deadline) {
+			f.t.Fatalf("status of %s = %s, want %s", firstName, st, want)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (f *scheduleFixture) adminInvitationOf(firstName string) map[string]any {
+	f.t.Helper()
+	id := toInt64(f.invitationOf(firstName)["id"])
+	for _, inv := range f.admin(http.MethodGet, sessionPath(f.sessionID), nil).status(http.StatusOK).object()["invitations"].([]any) {
+		if m := inv.(map[string]any); toInt64(m["id"]) == id {
+			return m
+		}
+	}
+
+	f.t.Fatalf("session has no invitation for %s", firstName)
+	return nil
+}
+
+func TestFailedInvitationEmail(t *testing.T) {
+	f := failedPair(t)
+	a := f.invitationOf("A")
+	id := toInt64(a["id"])
+
+	// The spot stays taken, without an expiry: the student never got the email.
+	if a["email_sent"] != int64(0) || f.hasTimer(id) {
+		t.Fatalf("email_sent = %v, timer = %v; want 0 and no timer", a["email_sent"], f.hasTimer(id))
+	}
+	if n := f.invitationCount(); n != 2 {
+		t.Fatalf("%d invitations, want 2: no replacement for a failed email", n)
+	}
+
+	got := f.adminInvitationOf("A")
+	if got["status"] != "email_failed" || got["expires_at"] != nil {
+		t.Fatalf("admin view: status = %v, expires_at = %v", got["status"], got["expires_at"])
+	}
+
+	// To the student it looks unsent, and it can't be answered.
+	pub := f.public(http.MethodGet, "/api/invitations/"+f.tokenOf("A"), nil).status(http.StatusOK).object()
+	if pub["status"] != "scheduled" || pub["expires_at"] != nil {
+		t.Fatalf("student view: status = %v, expires_at = %v", pub["status"], pub["expires_at"])
+	}
+
+	f.invitationAction("A", "confirm", map[string]any{}).status(http.StatusBadRequest)
+	f.invitationAction("A", "decline", nil).status(http.StatusBadRequest)
+	if st := f.statusOf("A"); st != "email_failed" {
+		t.Fatalf("status = %s after answering, want email_failed", st)
+	}
+}
+
+func TestResendInvitationEmail(t *testing.T) {
+	f := failedPair(t)
+	a := f.invitationOf("A")
+	id := toInt64(a["id"])
+	email := f.studentEmail(toInt64(a["student_id"]))
+	path := sessionPath(f.sessionID, "invitations", fmt.Sprint(id), "resend")
+	f.exec("UPDATE invitations SET invited_at = '2000-01-01 00:00:00' WHERE id = ?", id)
+
+	// Failing again leaves it email_failed.
+	f.admin(http.MethodPost, path, nil).status(http.StatusOK)
+	f.waitForStatus("A", "email_failed")
+
+	f.failMailTo(email, false)
+	f.admin(http.MethodPost, path, nil).status(http.StatusOK)
+	a = f.invitationOf("A")
+	if a["status"] != "invited" || a["email_sent"] != int64(1) || !f.hasTimer(id) || len(f.mailTo(email)) != 1 {
+		t.Fatalf("after resend: status = %v, email_sent = %v, timer = %v, %d emails", a["status"], a["email_sent"], f.hasTimer(id), len(f.mailTo(email)))
+	}
+	if a["invited_at"] == "2000-01-01 00:00:00" {
+		t.Fatal("invited_at not reset: the student gets a full expiry period")
+	}
+	if got := f.adminInvitationOf("A"); got["status"] != "invited" || got["expires_at"] == nil {
+		t.Fatalf("admin view: status = %v, expires_at = %v", got["status"], got["expires_at"])
+	}
+
+	f.admin(http.MethodPost, path, nil).wantError(http.StatusBadRequest, "Only invitations whose email failed can be resent")
+	if n := len(f.mailTo(email)); n != 1 {
+		t.Fatalf("%d emails, want 1", n)
+	}
+}
+
+func TestResendInvitationEmailRejected(t *testing.T) {
+	f := failedPair(t)
+	id := toInt64(f.invitationOf("A")["id"])
+	other := f.session("2099-01-01", f.timetable)
+
+	f.wantRejected(
+		notFound(http.MethodPost, sessionPath(999999, "invitations", fmt.Sprint(id), "resend"), nil, "Training session not found"),
+		notFound(http.MethodPost, sessionPath(f.sessionID, "invitations", "999999", "resend"), nil, "Invitation not found"),
+		notFound(http.MethodPost, sessionPath(f.sessionID, "invitations", "x", "resend"), nil, "Invitation not found"),
+		notFound(http.MethodPost, sessionPath(999999, "resend-failed-invitations"), nil, "Training session not found"),
+		rejected{http.MethodPost, sessionPath(other, "invitations", fmt.Sprint(id), "resend"), nil, http.StatusBadRequest,
+			"Invitation emails can only be resent while the session's invitations are out"},
+		rejected{http.MethodPost, sessionPath(other, "resend-failed-invitations"), nil, http.StatusBadRequest,
+			"Invitation emails can only be resent while the session's invitations are out"},
+	)
+
+	f.exec("UPDATE training_sessions SET status = 'invitations_sent' WHERE id = ?", other)
+	f.admin(http.MethodPost, sessionPath(other, "invitations", fmt.Sprint(id), "resend"), nil).
+		wantError(http.StatusNotFound, "Invitation not found")
+
+	f.pinClock(slotTime(t, f, "18:00"))
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(id), "resend"), nil).
+		wantError(http.StatusBadRequest, "This time slot has already started")
+}
+
+// slotTime is the start of the fixture session's slot at startTime, in the club's zone.
+func slotTime(t *testing.T, f *scheduleFixture, startTime string) time.Time {
+	t.Helper()
+	start, ok := slotStart(sessionDate, startTime, clubLocation(f.db))
+	if !ok {
+		t.Fatalf("bad slot %s %s", sessionDate, startTime)
+	}
+
+	return start
+}
+
+func TestResendFailedInvitations(t *testing.T) {
+	f := failedPair(t)
+	for _, n := range []string{"A", "B"} {
+		f.failMailTo(f.studentEmail(f.studentID(n)), false)
+	}
+
+	// A's slot has started, so only B's email goes out.
+	f.pinClock(slotTime(t, f, "18:00"))
+	got := f.admin(http.MethodPost, sessionPath(f.sessionID, "resend-failed-invitations"), nil).status(http.StatusOK).object()
+	if got["sent"] != float64(1) || f.statusOf("A") != "email_failed" || f.statusOf("B") != "invited" {
+		t.Fatalf("sent = %v, A %s, B %s; want 1, email_failed, invited", got["sent"], f.statusOf("A"), f.statusOf("B"))
+	}
+
+	got = f.admin(http.MethodPost, sessionPath(f.sessionID, "resend-failed-invitations"), nil).status(http.StatusOK).object()
+	if got["sent"] != float64(0) {
+		t.Fatalf("sent = %v, want 0", got["sent"])
+	}
+}
+
+// Withdrawing an invitation the student never got sends no cancellation email either.
+func TestWithdrawFailedInvitation(t *testing.T) {
+	f := failedPair(t)
+	a := f.invitationOf("A")
+	email := f.studentEmail(toInt64(a["student_id"]))
+	f.failMailTo(email, false)
+
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(a["id"]), "admin-cancel"), nil).status(http.StatusOK)
+	if st := f.statusOf("A"); st != "admin_cancelled" || len(f.mailTo(email)) != 0 {
+		t.Fatalf("status = %s, %d emails; want admin_cancelled and none", st, len(f.mailTo(email)))
+	}
+
+	// Cancelling the session doesn't count B: they never knew about it.
+	got := f.admin(http.MethodPost, sessionPath(f.sessionID, "cancel"), nil).status(http.StatusOK).object()
+	if got["cancelled_invitations"] != float64(0) || f.statusOf("B") != "admin_cancelled" {
+		t.Fatalf("cancelled_invitations = %v, B %s", got["cancelled_invitations"], f.statusOf("B"))
+	}
+}
+
+func TestFailedInvitationEmailIsLogged(t *testing.T) {
+	f := failedPair(t)
+	a := f.invitationOf("A")
+	id := toInt64(a["id"])
+	logs := captureLog(t)
+
+	// A failure reported after the invitation changed leaves it as it is.
+	f.srv.invitationEmailFailed(id)
+	wantLines(t, logs.take(), fmt.Sprintf("invite: invitation %d email failed: left email_failed\n", id))
+
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(id), "resend"), nil).status(http.StatusOK)
+	got := waitForLog(t, logs, fmt.Sprintf("invite: invitation %d email failed: student", id))
+	wantLines(t, got,
+		fmt.Sprintf("invite: invitation %d email resent: student %d, session %d\n", id, a["student_id"], f.sessionID),
+		fmt.Sprintf("invite: invitation %d email failed: student %d, session %d\n", id, a["student_id"], f.sessionID),
+	)
+}
+
+// The sessions list shows failed emails, and is told when their number changes.
+func TestFailedInvitationEmailCounts(t *testing.T) {
+	f := failedPair(t)
+	if got := f.admin(http.MethodGet, "/api/sessions", nil).status(http.StatusOK).array()[0]["email_failed_count"]; got != 2.0 {
+		t.Fatalf("email_failed_count = %v, want 2", got)
+	}
+
+	sc := f.openStream("/api/sessions/events", f.cookie)
+	f.failMailTo(f.studentEmail(f.studentID("A")), false)
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(f.invitationOf("A")["id"]), "resend"), nil).status(http.StatusOK)
+	ev, data := readEvent(t, sc)
+	if ev != "session_counts_updated" || !strings.Contains(data, `"email_failed_count":1`) {
+		t.Fatalf("after resend: event %q data %s", ev, data)
+	}
+
+	// B fails again in the background.
+	f.admin(http.MethodPost, sessionPath(f.sessionID, "invitations", fmt.Sprint(f.invitationOf("B")["id"]), "resend"), nil).status(http.StatusOK)
+	if ev, data := readEvent(t, sc); ev != "session_counts_updated" || !strings.Contains(data, `"email_failed_count":0`) {
+		t.Fatalf("after resending B: event %q data %s", ev, data)
+	}
+	if ev, data := readEvent(t, sc); ev != "session_counts_updated" || !strings.Contains(data, `"email_failed_count":1`) {
+		t.Fatalf("after B failed again: event %q data %s", ev, data)
+	}
+}

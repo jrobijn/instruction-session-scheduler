@@ -94,7 +94,7 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 	}
 
 	// The vacated invitation already has its final status, so it doesn't count here.
-	invitedIDs, err := db.Many[int64](t.q, "SELECT student_id FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'invited', 'confirmed')", sessionID)
+	invitedIDs, err := db.Many[int64](t.q, "SELECT student_id FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'invited', 'email_failed', 'confirmed')", sessionID)
 	if err != nil {
 		return false, err
 	}
