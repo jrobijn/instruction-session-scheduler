@@ -125,7 +125,7 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 	replacement := pick.Member
 
 	// Names for the decision log; a missing row (e.g. no vacated student) leaves them empty.
-	replacedName, _, err := db.One[string](t.q, "SELECT first_name || ' ' || last_name FROM students WHERE id = ?", vacated.StudentID)
+	replacedName, _, err := db.One[string](t.q, "SELECT CONCAT(first_name, ' ', last_name) FROM students WHERE id = ?", vacated.StudentID)
 	if err != nil {
 		return false, err
 	}
@@ -142,7 +142,7 @@ func (t *txn) findAndInviteReplacement(vacated vacatedSpot) (bool, error) {
 
 	var buddyName string
 	if pick.PulledUpBy != 0 {
-		if buddyName, _, err = db.One[string](t.q, "SELECT first_name || ' ' || last_name FROM students WHERE id = ?", pick.PulledUpBy); err != nil {
+		if buddyName, _, err = db.One[string](t.q, "SELECT CONCAT(first_name, ' ', last_name) FROM students WHERE id = ?", pick.PulledUpBy); err != nil {
 			return false, err
 		}
 	}

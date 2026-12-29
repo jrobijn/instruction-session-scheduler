@@ -1,14 +1,13 @@
 package queue
 
 import (
-	"context"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"testing"
 
 	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/db"
+	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/db/dbtest"
 )
 
 // --- LoadMembers: these tests run the CTE against a migrated database --------------------
@@ -25,16 +24,7 @@ type queueDB struct {
 
 func newQueueDB(t *testing.T) *queueDB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "queue.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { d.Close() })
-	if err := d.Migrate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-
+	d := dbtest.Migrated(t)
 	q := &queueDB{t: t, db: d, sessions: map[string]int64{}, slots: map[string]int64{}}
 	timetable := q.insert("INSERT INTO timetables (name) VALUES ('T') RETURNING id")
 	q.timeslot = q.insert("INSERT INTO timeslots (timetable_id, start_time) VALUES (?, '18:00') RETURNING id", timetable)

@@ -284,7 +284,7 @@ func TestGenerateScheduleEligibility(t *testing.T) {
 	f.exec("UPDATE students SET active = 0 WHERE id = ?", inactive)
 
 	deleted := f.student("Deleted", g)
-	f.exec("UPDATE students SET deleted_at = datetime('now') WHERE id = ?", deleted)
+	f.exec("UPDATE students SET deleted_at = UTC_TIMESTAMP() WHERE id = ?", deleted)
 
 	cooling := f.student("CoolingDown", g)
 	f.exec("UPDATE students SET cooldown_until = '2030-01-08 09:00:00' WHERE id = ?", cooling)

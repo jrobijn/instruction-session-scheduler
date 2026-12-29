@@ -34,7 +34,7 @@ func clubLocation(q db.Querier) *time.Location {
 	return loc
 }
 
-// computeExpiresAt adds whole minutes to invited_at, a datetime('now') value
+// computeExpiresAt adds whole minutes to invited_at, a UTC_TIMESTAMP() value
 // ("YYYY-MM-DD HH:MM:SS", UTC). Date#setMinutes truncates, so the minutes do too.
 func computeExpiresAt(invitedAt string, minutes float64) (time.Time, bool) {
 	t, err := time.Parse(time.DateTime, invitedAt)

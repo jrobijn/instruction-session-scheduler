@@ -1,18 +1,16 @@
 package server
 
-// Test harness for the server package: every test gets its own migrated SQLite database and
+// Test harness for the server package: every test gets its own migrated MariaDB database and
 // a Server behind its real HTTP handler. Fixtures are inserted with SQL so tests state exactly
 // the rows they depend on; requests go through the full stack (auth, routing, handlers).
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +21,7 @@ import (
 	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/auth"
 	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/config"
 	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/db"
+	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/db/dbtest"
 	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/email"
 	"github.com/jrobijn/instruction-session-scheduler/internal/sse"
 )
@@ -53,16 +52,7 @@ type sentEmail struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { d.Close() })
-	if err := d.Migrate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-
+	d := dbtest.Migrated(t)
 	cfg := config.Config{
 		AdminPassword: testAdminPassword,
 		JWTSecret:     testJWTSecret,
@@ -275,8 +265,8 @@ func (e *testEnv) insert(query string, args ...any) int64 {
 	return id
 }
 
-// rows runs an ad-hoc query for assertions and returns each row as a column -> value map
-// (TEXT as string, INTEGER as int64, NULL as nil; BLOBs become strings).
+// rows runs an ad-hoc query for assertions and returns each row as a column -> value map:
+// integer columns as int64, NULL as nil, everything else (text, dates, decimals) as string.
 func (e *testEnv) rows(query string, args ...any) []map[string]any {
 	e.t.Helper()
 	rows, err := e.db.Query(query, args...)
@@ -285,15 +275,15 @@ func (e *testEnv) rows(query string, args ...any) []map[string]any {
 	}
 	defer rows.Close()
 
-	cols, err := rows.Columns()
+	types, err := rows.ColumnTypes()
 	if err != nil {
 		e.t.Fatalf("query %q: %v", query, err)
 	}
 
 	out := []map[string]any{}
 	for rows.Next() {
-		values := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
+		values := make([]any, len(types))
+		ptrs := make([]any, len(types))
 		for i := range values {
 			ptrs[i] = &values[i]
 		}
@@ -301,12 +291,22 @@ func (e *testEnv) rows(query string, args ...any) []map[string]any {
 			e.t.Fatalf("query %q: %v", query, err)
 		}
 
-		row := make(map[string]any, len(cols))
-		for i, c := range cols {
-			if b, ok := values[i].([]byte); ok {
-				row[c] = string(b)
-			} else {
-				row[c] = values[i]
+		// The driver returns integers as int64 or, without query arguments, as text.
+		row := make(map[string]any, len(types))
+		for i, ct := range types {
+			b, isText := values[i].([]byte)
+			switch {
+			case !isText:
+				row[ct.Name()] = values[i]
+			case strings.HasSuffix(ct.DatabaseTypeName(), "INT"):
+				n, err := strconv.ParseInt(string(b), 10, 64)
+				if err != nil {
+					e.t.Fatalf("query %q: column %s: %v", query, ct.Name(), err)
+				}
+
+				row[ct.Name()] = n
+			default:
+				row[ct.Name()] = string(b)
 			}
 		}
 
@@ -348,7 +348,7 @@ func toInt64(v any) int64 {
 
 func (e *testEnv) setSetting(key, value string) {
 	e.t.Helper()
-	e.exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
+	e.exec("INSERT INTO settings (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)", key, value)
 }
 
 // --- fixtures ---------------------------------------------------------------------------
@@ -462,7 +462,7 @@ func (e *testEnv) preferTimeslots(studentID, timetableID int64, timeslotIDs ...i
 
 func (e *testEnv) buddies(studentIDs ...int64) int64 {
 	e.t.Helper()
-	bg := e.insert("INSERT INTO buddy_groups DEFAULT VALUES RETURNING id")
+	bg := e.insert("INSERT INTO buddy_groups () VALUES () RETURNING id")
 	for _, sid := range studentIDs {
 		e.exec("INSERT INTO buddy_group_members (buddy_group_id, student_id) VALUES (?, ?)", bg, sid)
 	}

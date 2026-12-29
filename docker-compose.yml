@@ -1,0 +1,92 @@
+# The production deployment: MariaDB, its migrations and the apps. For development, use
+# docker-compose.dev.yml instead.
+#
+# Settings and passwords come from .env next to this file (see .env.example). See "Deploying"
+# in database/README.md for the first start, upgrades, backups and going back.
+name: club
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+services:
+  # Not published on the host: only the other services can reach it.
+  mariadb:
+    <<: *service
+    image: mariadb:12.3
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set it in .env}
+      SCHEDULER_DB_PASSWORD: ${SCHEDULER_DB_PASSWORD:?set it in .env}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_uca1400_as_ci
+    volumes:
+      - mariadb-data:/var/lib/mysql
+      # Runs only when the volume is still empty.
+      - ./database/create-users.sh:/docker-entrypoint-initdb.d/create-users.sh:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      retries: 30
+    # Time to write everything to disk before Docker kills it.
+    stop_grace_period: 1m
+
+  # Dumps the databases to ./backups and exits. Runs before every migrate, which starts only
+  # if it succeeded; for a nightly backup, run it from cron.
+  backup:
+    <<: *service
+    restart: "no"
+    image: mariadb:12.3
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    entrypoint: ["/backup.sh"]
+    volumes:
+      - ./database/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+  # Brings the databases up to date and exits. The apps start only if it succeeded.
+  migrate:
+    <<: *service
+    restart: "no"
+    image: club-migrate
+    build:
+      context: .
+      dockerfile: database/Dockerfile
+    environment:
+      MIGRATE_DSN: root:${DB_ROOT_PASSWORD}@tcp(mariadb:3306)/
+    depends_on:
+      backup:
+        condition: service_completed_successfully
+
+  scheduler:
+    <<: *service
+    image: session-scheduler
+    build:
+      context: .
+      dockerfile: apps/scheduler/Dockerfile
+    environment:
+      DB_DSN: scheduler:${SCHEDULER_DB_PASSWORD}@tcp(mariadb:3306)/scheduler
+      ADMIN_PASSWORD: ${SCHEDULER_ADMIN_PASSWORD:?set it in .env}
+      JWT_SECRET: ${SCHEDULER_JWT_SECRET:?set it in .env}
+      FRONTEND_URL: ${SCHEDULER_URL:?set it in .env}
+      SMTP_HOST: ${SMTP_HOST:?set it in .env}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:?set it in .env}
+      SMTP_PASS: ${SMTP_PASS:?set it in .env}
+      SMTP_FROM: ${SMTP_FROM:-}
+    ports:
+      - "${SCHEDULER_PORT:-3000}:3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  mariadb-data:

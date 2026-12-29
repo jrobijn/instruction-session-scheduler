@@ -15,8 +15,8 @@ type Discipline struct {
 	Active       int64  `db:"active" json:"active"`
 }
 
-func (s *Server) getDiscipline(id int64) (Discipline, bool, error) {
-	return db.One[Discipline](s.db, "SELECT id, name, abbreviation, active FROM disciplines WHERE id = ?", id)
+func getDiscipline(q db.Querier, id int64) (Discipline, bool, error) {
+	return db.One[Discipline](q, "SELECT id, name, abbreviation, active FROM disciplines WHERE id = ?", id)
 }
 
 type DisciplineWithGroups struct {
@@ -77,7 +77,7 @@ func (s *Server) disciplineRoutes() {
 			return nil
 		}
 
-		row, found, err := s.getDiscipline(id)
+		row, found, err := getDiscipline(s.db, id)
 		if err != nil {
 			return err
 		}
@@ -109,7 +109,7 @@ func (s *Server) disciplineRoutes() {
 
 		row, err := db.Get[Discipline](s.db, "INSERT INTO disciplines (name, abbreviation) VALUES (?, ?) RETURNING id, name, abbreviation, active",
 			in.Name, in.Abbreviation)
-		if isUniqueErr(err, "disciplines.name") {
+		if isUniqueErr(err, "disciplines_name") {
 			httpx.Error(w, http.StatusConflict, "A discipline with this name already exists")
 			return nil
 		}
@@ -140,15 +140,27 @@ func (s *Server) disciplineRoutes() {
 			return nil
 		}
 
-		row, found, err := db.One[Discipline](s.db, `
-			UPDATE disciplines SET
-				name = COALESCE(?, name),
-				abbreviation = COALESCE(?, abbreviation),
-				active = COALESCE(?, active)
-			WHERE id = ?
-			RETURNING id, name, abbreviation, active`,
-			in.Name, in.Abbreviation, in.Active, id)
-		if isUniqueErr(err, "disciplines.name") {
+		var row Discipline
+		var found bool
+		err = s.db.InTx(func(tx *sqlx.Tx) error {
+			res, err := tx.Exec(`
+				UPDATE disciplines SET
+					name = COALESCE(?, name),
+					abbreviation = COALESCE(?, abbreviation),
+					active = COALESCE(?, active)
+				WHERE id = ?`,
+				in.Name, in.Abbreviation, in.Active, id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+
+			row, found, err = getDiscipline(tx, id)
+			return err
+		})
+		if isUniqueErr(err, "disciplines_name") {
 			httpx.Error(w, http.StatusConflict, "A discipline with this name already exists")
 			return nil
 		}
@@ -282,7 +294,7 @@ func (s *Server) disciplineRoutes() {
 			return nil
 		}
 
-		if _, err := s.db.Exec("INSERT OR IGNORE INTO discipline_groups (discipline_id, group_id) VALUES (?, ?)", id, groupID); err != nil {
+		if _, err := s.db.Exec("INSERT INTO discipline_groups (discipline_id, group_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE group_id = group_id", id, groupID); err != nil {
 			return err
 		}
 

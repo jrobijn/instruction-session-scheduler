@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
+	"github.com/go-sql-driver/mysql"
 )
 
 // decode reads a JSON request body of at most 1 MiB into a T. Any failure returns an error
@@ -27,27 +25,22 @@ func decode[T any](r *http.Request) (T, error) {
 	return v, nil
 }
 
-// isUniqueErr reports whether err violates exactly the UNIQUE or PRIMARY KEY constraint over
-// columns, as "table.column" in declaration order. Other violations stay internal errors.
-func isUniqueErr(err error, columns ...string) bool {
-	var se *sqlite.Error
-	if !errors.As(err, &se) {
+// isUniqueErr reports whether err violates the unique key named key: the CONSTRAINT name in
+// the schema, or PRIMARY for the primary key of the table written to. Other errors, including
+// violations of other keys, stay internal errors.
+func isUniqueErr(err error, key string) bool {
+	var me *mysql.MySQLError
+	if !errors.As(err, &me) || me.Number != erDupEntry {
 		return false
 	}
 
-	if code := se.Code(); code != sqlite3.SQLITE_CONSTRAINT_UNIQUE && code != sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
-		return false
-	}
-
-	// The message reads "... UNIQUE constraint failed: t.a, t.b (2067)".
-	_, failed, ok := strings.Cut(se.Error(), "UNIQUE constraint failed: ")
-	if !ok {
-		return false
-	}
-
-	failed = strings.TrimSuffix(failed, fmt.Sprintf(" (%d)", se.Code()))
-	return failed == strings.Join(columns, ", ")
+	// The message reads "Duplicate entry '<value>' for key '<key>'"; the value can contain
+	// anything, so match from the end.
+	return strings.HasSuffix(me.Message, " for key '"+key+"'")
 }
+
+// erDupEntry is MariaDB's ER_DUP_ENTRY.
+const erDupEntry = 1062
 
 // pathID parses an integer path parameter. Callers answer a non-integer with the same 404 as
 // an unknown id.

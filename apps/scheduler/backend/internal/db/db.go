@@ -1,21 +1,27 @@
-// Package db opens the SQLite database and scans query results into typed values.
+// Package db opens the scheduler's MariaDB database and scans query results into typed values.
+// Its schema lives in the database folder at the repository root.
 //
 // Structs are scanned by column name: every selected column needs a field with a matching
 // `db:"column"` tag (name computed columns with AS). Fields filled in by Go are `db:"-"`.
+//
+// DATETIME and DATE columns scan as strings in the form "2006-01-02 15:04:05" and
+// "2006-01-02", in UTC.
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
-	"net/url"
+	"fmt"
+	"time"
 
+	_ "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
-	_ "modernc.org/sqlite"
+	"github.com/jrobijn/instruction-session-scheduler/database"
 )
 
 type DB struct {
 	*sqlx.DB
-	path string
 }
 
 // Querier is satisfied by both *DB and *sqlx.Tx.
@@ -24,28 +30,52 @@ type Querier interface {
 	sqlx.Execer
 }
 
-func Open(path string) (*DB, error) {
-	q := url.Values{}
-	q.Add("_pragma", "foreign_keys(1)")
-	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "busy_timeout(5000)")
-
-	// modernc registers as "sqlite", which sqlx does not know uses ? placeholders.
-	sqlx.BindDriver("sqlite", sqlx.QUESTION)
-	sqlDB, err := sqlx.Open("sqlite", "file:"+path+"?"+q.Encode())
+// Open connects to the database a DSN names, such as "user:pass@tcp(host:3306)/scheduler",
+// with the session settings of database.Config.
+func Open(dsn string) (*DB, error) {
+	cfg, err := database.Config(dsn)
 	if err != nil {
 		return nil, err
 	}
 
-	// One connection serializes all statements. Never query the *DB while holding a Tx from
-	// it: that deadlocks.
-	sqlDB.SetMaxOpenConns(1)
+	sqlDB, err := sqlx.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		return nil, err
+	}
+
+	sqlDB.SetMaxOpenConns(10)
+	sqlDB.SetMaxIdleConns(10)
+	sqlDB.SetConnMaxLifetime(5 * time.Minute) // well within the server's wait_timeout
 	if err := sqlDB.Ping(); err != nil {
 		sqlDB.Close()
 		return nil, err
 	}
 
-	return &DB{DB: sqlDB, path: path}, nil
+	return &DB{DB: sqlDB}, nil
+}
+
+// CheckSchema fails unless the database is at exactly the migration this build was made with.
+// The migrations don't run with the server but before it, and every app is deployed from the
+// same commit (see database/README.md), so any other version means a deploy went wrong.
+func (d *DB) CheckSchema(ctx context.Context) error {
+	want, err := database.Latest("scheduler")
+	if err != nil {
+		return err
+	}
+
+	got, err := database.Version(ctx, d.DB.DB)
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case got < want:
+		return fmt.Errorf("database is at migration %d, this version of the scheduler needs %d: run the migrations first (see database/README.md)", got, want)
+	case got > want:
+		return fmt.Errorf("database is at migration %d, this version of the scheduler needs %d: it was migrated for a newer version (see database/README.md)", got, want)
+	}
+
+	return nil
 }
 
 // Many scans every row into a T, a struct or a single-column value. It never returns nil, so
@@ -79,7 +109,7 @@ func Get[T any](q Querier, query string, args ...any) (v T, err error) {
 // Setting reads a value from the settings table, falling back to def.
 func Setting(q Querier, key, def string) string {
 	var v string
-	if err := q.QueryRowx("SELECT value FROM settings WHERE key = ?", key).Scan(&v); err != nil || v == "" {
+	if err := q.QueryRowx("SELECT value FROM settings WHERE name = ?", key).Scan(&v); err != nil || v == "" {
 		return def
 	}
 

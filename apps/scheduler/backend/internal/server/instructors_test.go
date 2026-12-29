@@ -131,8 +131,8 @@ func TestDeleteInstructorRollsBackOnFailure(t *testing.T) {
 	f.sendInvitations()
 	instructor := f.instructorOfSlot(f.slots[0])
 	mailBefore := len(f.sentMail())
-	f.exec(`CREATE TRIGGER fail_delete BEFORE UPDATE OF deleted_at ON instructors
-		BEGIN SELECT RAISE(ABORT, 'delete failed'); END`)
+	f.exec(`CREATE TRIGGER fail_delete BEFORE UPDATE ON instructors FOR EACH ROW
+		IF NOT (NEW.deleted_at <=> OLD.deleted_at) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'delete failed'; END IF`)
 
 	f.admin(http.MethodDelete, fmt.Sprintf("/api/instructors/%d", instructor), nil).
 		wantError(http.StatusInternalServerError, "Internal server error")

@@ -27,7 +27,7 @@ func (s *Server) buddyGroupRoutes() {
 			return nil
 		}
 
-		query, queryArgs, err := sqlx.In("SELECT s.first_name || ' ' || s.last_name FROM buddy_group_members bgm JOIN students s ON s.id = bgm.student_id WHERE bgm.student_id IN (?)", ids)
+		query, queryArgs, err := sqlx.In("SELECT CONCAT(s.first_name, ' ', s.last_name) FROM buddy_group_members bgm JOIN students s ON s.id = bgm.student_id WHERE bgm.student_id IN (?)", ids)
 		if err != nil {
 			return err
 		}
@@ -44,7 +44,7 @@ func (s *Server) buddyGroupRoutes() {
 		var groupID int64
 		err = s.db.InTx(func(tx *sqlx.Tx) error {
 			var err error
-			if groupID, err = db.Get[int64](tx, "INSERT INTO buddy_groups DEFAULT VALUES RETURNING id"); err != nil {
+			if groupID, err = db.Get[int64](tx, "INSERT INTO buddy_groups () VALUES () RETURNING id"); err != nil {
 				return err
 			}
 
@@ -145,7 +145,7 @@ func loadBuddyGroups(q db.Querier) (map[int64][]Buddy, error) {
 		JOIN students s ON s.id = bgm.student_id AND s.deleted_at IS NULL
 		LEFT JOIN student_groups sg ON sg.student_id = s.id
 		LEFT JOIN groups g ON g.id = sg.group_id
-		ORDER BY bgm.rowid`)
+		ORDER BY bgm.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +165,7 @@ func loadBuddies(q db.Querier) (scheduling.Buddies, error) {
 		StudentID    int64 `db:"student_id"`
 	}
 
-	memberships, err := db.Many[membership](q, "SELECT buddy_group_id, student_id FROM buddy_group_members ORDER BY rowid")
+	memberships, err := db.Many[membership](q, "SELECT buddy_group_id, student_id FROM buddy_group_members ORDER BY id")
 	if err != nil {
 		return nil, err
 	}

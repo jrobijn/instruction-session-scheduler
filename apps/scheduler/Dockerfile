@@ -1,5 +1,6 @@
-# Port 3000, database at /data/data.db, frontend served from the same origin.
-# Build from the repository root, which holds go.mod and the shared Go packages in internal/:
+# Port 3000, frontend served from the same origin. Set DB_DSN to the MariaDB database.
+# Build from the repository root, which holds go.mod, the shared Go packages in internal/ and the
+# database schema in database/ (the server checks the schema version on startup):
 #
 #   docker build -f apps/scheduler/Dockerfile -t session-scheduler .
 
@@ -12,12 +13,13 @@ RUN npm install
 COPY apps/scheduler/frontend/ ./
 RUN npm run build
 
-# Stage 2: Build the Go backend (pure Go SQLite driver, so no cgo toolchain is needed)
+# Stage 2: Build the Go backend (pure Go, so no cgo toolchain is needed)
 FROM golang:1.26-alpine AS backend-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY internal/ ./internal/
+COPY database/ ./database/
 COPY apps/scheduler/backend/ ./apps/scheduler/backend/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/server ./apps/scheduler/backend
 
@@ -31,10 +33,8 @@ COPY --from=frontend-build /app/frontend/dist ./public
 
 ENV APP_ENV=production
 ENV PORT=3000
-ENV DB_PATH=/data/data.db
 ENV PUBLIC_DIR=/app/public
 
-VOLUME /data
 EXPOSE 3000
 
 CMD ["./server"]

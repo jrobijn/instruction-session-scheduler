@@ -19,4 +19,4 @@ INSERT INTO students (first_name, last_name, email) VALUES
   ('Sandra', 'de Student', 'test20@gmail.com'),
   ('Tessa', 'de Student', 'test13@gmail.com'),
   ('Wopke', 'de Student', 'test14@gmail.com')
-ON CONFLICT (email) DO NOTHING;
+ON DUPLICATE KEY UPDATE email = email;

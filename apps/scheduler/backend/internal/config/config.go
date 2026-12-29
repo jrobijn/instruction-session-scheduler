@@ -13,7 +13,7 @@ type Config struct {
 	FrontendURL   string
 	AdminPassword string
 	JWTSecret     string
-	DBPath        string
+	DBDSN         string // e.g. user:pass@tcp(host:3306)/scheduler
 	PublicDir     string
 	Production    bool
 
@@ -28,8 +28,12 @@ type Config struct {
 	EmailPreviewDir string
 }
 
+// DevDBDSN is the database of the docker-compose.dev.yml at the repository root.
+const DevDBDSN = "scheduler:scheduler@tcp(127.0.0.1:3306)/scheduler"
+
 // Load reads .env (if present) without overriding variables already set, then builds a Config.
-// It fails if ADMIN_PASSWORD is unset, since nobody could log in.
+// It fails if ADMIN_PASSWORD is unset, since nobody could log in, and in production if DB_DSN
+// is unset, rather than fall back to the development database.
 func Load() (Config, error) {
 	loadDotEnv(".env")
 
@@ -38,14 +42,19 @@ func Load() (Config, error) {
 		return Config{}, errors.New("ADMIN_PASSWORD is not set")
 	}
 
+	production := os.Getenv("APP_ENV") == "production"
+	if production && os.Getenv("DB_DSN") == "" {
+		return Config{}, errors.New("DB_DSN is not set")
+	}
+
 	return Config{
 		Port:          firstNonEmpty(os.Getenv("PORT"), "3001"),
 		FrontendURL:   firstNonEmpty(os.Getenv("FRONTEND_URL"), "http://localhost:5173"),
 		AdminPassword: adminPassword,
 		JWTSecret:     firstNonEmpty(os.Getenv("JWT_SECRET"), adminPassword),
-		DBPath:        firstNonEmpty(os.Getenv("DB_PATH"), "data.db"),
+		DBDSN:         firstNonEmpty(os.Getenv("DB_DSN"), DevDBDSN),
 		PublicDir:     firstNonEmpty(os.Getenv("PUBLIC_DIR"), "public"),
-		Production:    os.Getenv("APP_ENV") == "production",
+		Production:    production,
 
 		SMTPHost:   os.Getenv("SMTP_HOST"),
 		SMTPPort:   firstNonEmpty(os.Getenv("SMTP_PORT"), "587"),

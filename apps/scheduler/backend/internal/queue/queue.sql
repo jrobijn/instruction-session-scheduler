@@ -1,7 +1,7 @@
 -- The invite queue: one row per non-deleted student in a group, with the columns of
 -- queue.Member (loaded by queue.LoadMembers). It takes no parameters, so it can be run as is:
 --
---   sqlite3 data.db < internal/queue/queue.sql
+--   mariadb scheduler < internal/queue/queue.sql
 --
 -- Standing columns:
 --
@@ -23,13 +23,13 @@
 --                              those ties. Positions span all groups, so within one group they
 --                              are ordered but not consecutive.
 --
--- All standing timestamps are normalized with datetime(), so comparing them as text is
--- chronological.
+-- All standing timestamps are text in the form YYYY-MM-DD HH:MM:SS (session dates at
+-- midnight), so comparing them as text is chronological and '' sorts before any of them.
 
 WITH queue_turns AS (
   SELECT i.student_id,
-    MAX(datetime(ts.date)) AS last_turn_at,
-    MAX(datetime(i.invited_at)) AS last_invited_at
+    CAST(CAST(MAX(ts.date) AS DATETIME) AS CHAR) AS last_turn_at,
+    MAX(i.invited_at) AS last_invited_at
   FROM invitations i
   JOIN training_sessions ts ON ts.id = i.session_id
   WHERE i.status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')
@@ -40,12 +40,12 @@ queue_events AS (
   -- NULL unless the group's policy for it is 'back'.
   SELECT s.id, s.first_name, s.last_name, s.email, s.active, s.preferred_days,
     s.cooldown_until, sg.group_id, t.last_turn_at,
-    CASE WHEN g.new_member_priority = 'back' THEN datetime(sg.joined_at) END AS joined_back_at,
-    CASE WHEN g.reactivated_member_priority = 'back' THEN datetime(sg.reactivated_at) END AS reactivated_back_at,
-    CASE WHEN g.cooldown_member_priority = 'back' THEN datetime(s.cooldown_until) END AS cooldown_back_at,
+    CASE WHEN g.new_member_priority = 'back' THEN CAST(sg.joined_at AS CHAR) END AS joined_back_at,
+    CASE WHEN g.reactivated_member_priority = 'back' THEN CAST(sg.reactivated_at AS CHAR) END AS reactivated_back_at,
+    CASE WHEN g.cooldown_member_priority = 'back' THEN CAST(s.cooldown_until AS CHAR) END AS cooldown_back_at,
     CASE WHEN s.invite_next_at IS NOT NULL
-      AND (t.last_invited_at IS NULL OR t.last_invited_at < datetime(s.invite_next_at))
-      THEN datetime(s.invite_next_at) END AS invite_next_pending_since
+      AND (t.last_invited_at IS NULL OR t.last_invited_at < s.invite_next_at)
+      THEN CAST(s.invite_next_at AS CHAR) END AS invite_next_pending_since
   FROM student_groups sg
   JOIN students s ON s.id = sg.student_id AND s.deleted_at IS NULL
   LEFT JOIN groups g ON g.id = sg.group_id
@@ -53,7 +53,7 @@ queue_events AS (
 ),
 queue_times AS (
   SELECT *,
-    MAX(
+    GREATEST(
       COALESCE(last_turn_at, ''),
       COALESCE(joined_back_at, ''),
       COALESCE(reactivated_back_at, ''),

@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/db"
 	"github.com/jrobijn/instruction-session-scheduler/internal/httpx"
 )
@@ -16,8 +17,8 @@ type Instructor struct {
 }
 
 // getInstructor loads a non-deleted instructor.
-func (s *Server) getInstructor(id int64) (Instructor, bool, error) {
-	return db.One[Instructor](s.db, `
+func getInstructor(q db.Querier, id int64) (Instructor, bool, error) {
+	return db.One[Instructor](q, `
 		SELECT id, first_name, last_name, email, active FROM instructors
 		WHERE id = ? AND deleted_at IS NULL`, id)
 }
@@ -43,7 +44,7 @@ func (s *Server) instructorRoutes() {
 			return nil
 		}
 
-		row, found, err := s.getInstructor(id)
+		row, found, err := getInstructor(s.db, id)
 		if err != nil {
 			return err
 		}
@@ -76,7 +77,7 @@ func (s *Server) instructorRoutes() {
 
 		row, err := db.Get[Instructor](s.db, "INSERT INTO instructors (first_name, last_name, email) VALUES (?, ?, ?) RETURNING id, first_name, last_name, email, active",
 			in.FirstName, in.LastName, in.Email)
-		if isUniqueErr(err, "instructors.email") {
+		if isUniqueErr(err, "instructors_email") {
 			httpx.Error(w, http.StatusConflict, "An instructor with this email already exists")
 			return nil
 		}
@@ -108,16 +109,28 @@ func (s *Server) instructorRoutes() {
 			return nil
 		}
 
-		row, found, err := db.One[Instructor](s.db, `
-			UPDATE instructors SET
-				first_name = COALESCE(?, first_name),
-				last_name = COALESCE(?, last_name),
-				email = COALESCE(?, email),
-				active = COALESCE(?, active)
-			WHERE id = ? AND deleted_at IS NULL
-			RETURNING id, first_name, last_name, email, active`,
-			in.FirstName, in.LastName, in.Email, in.Active, id)
-		if isUniqueErr(err, "instructors.email") {
+		var row Instructor
+		var found bool
+		err = s.db.InTx(func(tx *sqlx.Tx) error {
+			res, err := tx.Exec(`
+				UPDATE instructors SET
+					first_name = COALESCE(?, first_name),
+					last_name = COALESCE(?, last_name),
+					email = COALESCE(?, email),
+					active = COALESCE(?, active)
+				WHERE id = ? AND deleted_at IS NULL`,
+				in.FirstName, in.LastName, in.Email, in.Active, id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+
+			row, found, err = getInstructor(tx, id)
+			return err
+		})
+		if isUniqueErr(err, "instructors_email") {
 			httpx.Error(w, http.StatusConflict, "An instructor with this email already exists")
 			return nil
 		}
@@ -169,7 +182,7 @@ func (s *Server) instructorRoutes() {
 			}
 
 			// Soft-delete: mark as deleted and deactivate.
-			_, err := t.q.Exec("UPDATE instructors SET deleted_at = datetime('now'), active = 0 WHERE id = ?", id)
+			_, err := t.q.Exec("UPDATE instructors SET deleted_at = UTC_TIMESTAMP(), active = 0 WHERE id = ?", id)
 			return err
 		})
 		if err != nil {

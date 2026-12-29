@@ -9,7 +9,9 @@ Backends are Go with few dependencies. Prefer the standard library and plain Go 
 
 Paths below (`internal/server`, `main.go`, …) are relative to the root of the backend you are working in, e.g. `apps/scheduler/backend/` (see [its README](../../../apps/scheduler/backend/README.md)). Examples name functions in the scheduler backend; follow the same pattern elsewhere.
 
-All backends share one Go module, `go.mod` at the repository root. Code only an app uses stays in its own `internal/` (`apps/<app>/backend/internal/`), which Go keeps other apps from importing. Packages several apps use live in `internal/` at the repository root (`internal/httpx`, `internal/sse`): every app can import them, nothing outside this module can. They know nothing about any app and never import from `apps/`. Move code there when a second app needs it, not before.
+All backends share one Go module, `go.mod` at the repository root. Code only an app uses stays in its own `internal/` (`apps/<app>/backend/internal/`), which Go keeps other apps from importing. Packages several apps use live in `internal/` at the repository root (`internal/httpx`, `internal/sse`, `internal/mariadbtest`): every app can import them, nothing outside this module can. They know nothing about any app and never import from `apps/`. Move code there when a second app needs it, not before.
+
+Database schemas are not app code: every app's migrations live in `database/migrations/<app>/` (see `database/README.md`). Apps open connections with `database.Config` and check the schema version on startup; they never migrate. Tests get a throwaway migrated database (`dbtest.Migrated` in the scheduler).
 
 ## Go idioms over Express parity
 
@@ -38,14 +40,28 @@ The backend was ported from Express/TypeScript. Parity was a migration aid, not 
 - Put every read that can fail before the first write. A 500 after a committed write misleads the user (e.g. it skips the confirmation email and shows an error for an action that succeeded).
 - After the main write has committed, failures in side effects (broadcasts, notifications, "session full" checks) are logged with `log.Printf` and the handler carries on, like `broadcastSessionCounts`.
 
+## Concurrency
+
+- Database logic must be correct without a process-wide lock such as the scheduler's `s.mu`. That lock may still serialize handlers and guard in-memory state like timers, but don't count on it for database rules: every read-then-write must be atomic in the database itself. Prefer a constraint, then a conditional write (`UPDATE … WHERE status = 'invited'`, then check `RowsAffected`), then a locking read (`SELECT … FOR UPDATE`) inside the transaction. Older scheduler code still depends on `s.mu` and is being brought in line.
+- Inside a transaction, query only through the transaction, never through the `*DB`.
+
 ## Logging
 
-- Every log line starts with a lowercase prefix for the part of the server that wrote it. In the scheduler: `api:`, `invite:`, `timer:`, `notify:`, `email:`, `db:`, `server:`, `sse:`, `httpx:`. Pick the prefix by what failed or changed, not by what triggered it. A new prefix goes in the Logs table of the README that documents the backend.
+- Every log line starts with a lowercase prefix for the part of the server that wrote it. In the scheduler: `api:`, `invite:`, `timer:`, `notify:`, `email:`, `server:`, `sse:`, `httpx:`. Pick the prefix by what failed or changed, not by what triggered it. A new prefix goes in the Logs table of the README that documents the backend.
 - Never log secrets. Invitation and discipline tokens stay out: the access log (`accessLog`) writes the route pattern and leaves out `{token}`. Quote values that come from the client (`strconv.Quote`) so they can't break a line or forge another one.
 - Log a state change where it happens, so it is logged the same way whatever triggered it (request, timer, another change). Inside a txn, log it in `afterCommit`, so a rollback leaves no line. Include the IDs needed to find the rows (invitation, student, session). Reference: `expireInvitation`, `findAndInviteReplacement`.
 - A goroutine the server starts itself (timer callbacks, background sends) recovers panics and logs them with `debug.Stack()`: no net/http sits above it, so a panic would end the process. Reference: `scheduleInvitationExpiry`.
 
 ## SQL
+
+The database is MariaDB 12.3. Where it differs from what you might write by habit:
+
+- No `UPDATE … RETURNING` (it arrives in 13.x; `INSERT` and `DELETE` have it). Update, check `RowsAffected` for not-found, then read the row with its `getX` in the same transaction.
+- Concatenate with `CONCAT(a, ' ', b)`: `||` is OR. Timestamps come from `UTC_TIMESTAMP()`.
+- No `INSERT OR IGNORE`, and don't use `INSERT IGNORE`, which also hides foreign key errors: write `ON DUPLICATE KEY UPDATE col = col`.
+- A derived table needs an alias: `FROM (SELECT …) AS counts`.
+- `READ` and `KEY` are reserved words; avoid them as column names.
+- Name unique keys in the migrations (`CONSTRAINT students_email UNIQUE (email)`) and match violations with `isUniqueErr(err, "students_email")`.
 
 - Never pass a WHERE clause or other SQL fragment as a function parameter.
 - For a shared row shape, use a SELECT constant plus one small function per filter that appends a fixed WHERE: `selectInvitationDetails` + `invitationByID` / `invitationByToken` in `internal/server/invitations.go`.

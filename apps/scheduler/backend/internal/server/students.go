@@ -24,8 +24,8 @@ type Student struct {
 }
 
 // getStudent loads a non-deleted student.
-func (s *Server) getStudent(id int64) (Student, bool, error) {
-	return db.One[Student](s.db, `
+func getStudent(q db.Querier, id int64) (Student, bool, error) {
+	return db.One[Student](q, `
 		SELECT id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until
 		FROM students
 		WHERE id = ? AND deleted_at IS NULL`, id)
@@ -92,7 +92,7 @@ func (s *Server) studentRoutes() {
 			BuddyGroupID int64 `db:"buddy_group_id"`
 		}
 
-		buddyMemberships, err := db.Many[buddyMembership](s.db, "SELECT student_id, buddy_group_id FROM buddy_group_members ORDER BY rowid")
+		buddyMemberships, err := db.Many[buddyMembership](s.db, "SELECT student_id, buddy_group_id FROM buddy_group_members ORDER BY id")
 		if err != nil {
 			return err
 		}
@@ -163,7 +163,7 @@ func (s *Server) studentRoutes() {
 			return nil
 		}
 
-		row, found, err := s.getStudent(id)
+		row, found, err := getStudent(s.db, id)
 		if err != nil {
 			return err
 		}
@@ -292,7 +292,7 @@ func (s *Server) studentRoutes() {
 			VALUES (?, ?, ?, ?, ?)
 			RETURNING id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until`,
 			in.FirstName, in.LastName, in.Email, in.MembershipID, in.PreferredDays)
-		if isUniqueErr(err, "students.email") {
+		if isUniqueErr(err, "students_email") {
 			httpx.Error(w, http.StatusConflict, "A student with this email already exists")
 			return nil
 		}
@@ -304,7 +304,7 @@ func (s *Server) studentRoutes() {
 		if defaultGroup, found, err := db.One[int64](s.db, "SELECT id FROM groups WHERE is_default = 1"); err != nil {
 			return err
 		} else if found {
-			if _, err := s.db.Exec("INSERT OR IGNORE INTO student_groups (student_id, group_id, joined_at) VALUES (?, ?, datetime('now'))", row.ID, defaultGroup); err != nil {
+			if _, err := s.db.Exec("INSERT INTO student_groups (student_id, group_id, joined_at) VALUES (?, ?, UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE student_id = student_id", row.ID, defaultGroup); err != nil {
 				return err
 			}
 		}
@@ -335,7 +335,7 @@ func (s *Server) studentRoutes() {
 			return nil
 		}
 
-		student, found, err := s.getStudent(id)
+		student, found, err := getStudent(s.db, id)
 		if err != nil {
 			return err
 		}
@@ -346,8 +346,7 @@ func (s *Server) studentRoutes() {
 
 		var row Student
 		err = s.db.InTx(func(tx *sqlx.Tx) error {
-			var err error
-			if row, err = db.Get[Student](tx, `
+			if _, err := tx.Exec(`
 				UPDATE students SET
 					first_name = COALESCE(?, first_name),
 					last_name = COALESCE(?, last_name),
@@ -355,8 +354,7 @@ func (s *Server) studentRoutes() {
 					membership_id = COALESCE(?, membership_id),
 					active = COALESCE(?, active),
 					preferred_days = COALESCE(?, preferred_days)
-				WHERE id = ?
-				RETURNING id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until`,
+				WHERE id = ?`,
 				in.FirstName, in.LastName, in.Email, in.MembershipID,
 				in.Active, in.PreferredDays, id); err != nil {
 				return err
@@ -364,14 +362,16 @@ func (s *Server) studentRoutes() {
 
 			// Reactivation (active: 1 over a stored 0) moves the queue position.
 			if in.Active != nil && *in.Active == 1 && student.Active == 0 {
-				if _, err := tx.Exec("UPDATE student_groups SET reactivated_at = datetime('now') WHERE student_id = ?", id); err != nil {
+				if _, err := tx.Exec("UPDATE student_groups SET reactivated_at = UTC_TIMESTAMP() WHERE student_id = ?", id); err != nil {
 					return err
 				}
 			}
 
-			return nil
+			var err error
+			row, _, err = getStudent(tx, id)
+			return err
 		})
-		if isUniqueErr(err, "students.email") {
+		if isUniqueErr(err, "students_email") {
 			httpx.Error(w, http.StatusConflict, "A student with this email already exists")
 			return nil
 		}
@@ -425,7 +425,7 @@ func (s *Server) studentRoutes() {
 			}
 
 			// Soft-delete: mark as deleted and deactivate.
-			_, err := t.q.Exec("UPDATE students SET deleted_at = datetime('now'), active = 0 WHERE id = ?", id)
+			_, err := t.q.Exec("UPDATE students SET deleted_at = UTC_TIMESTAMP(), active = 0 WHERE id = ?", id)
 			return err
 		})
 		if err != nil {
@@ -632,7 +632,7 @@ func (s *Server) studentRoutes() {
 			}
 
 			if in.GroupID != 0 {
-				_, err := tx.Exec("INSERT INTO student_groups (student_id, group_id, joined_at) VALUES (?, ?, datetime('now'))", id, in.GroupID)
+				_, err := tx.Exec("INSERT INTO student_groups (student_id, group_id, joined_at) VALUES (?, ?, UTC_TIMESTAMP())", id, in.GroupID)
 				return err
 			}
 
@@ -672,9 +672,20 @@ func (s *Server) studentRoutes() {
 		// new Date(Date.now() + days * 864e5).toISOString() truncated to whole seconds, UTC.
 		ms := math.Trunc(float64(time.Now().UnixMilli()) + days*24*60*60*1000)
 		cooldownUntil := time.UnixMilli(int64(ms)).UTC().Format(time.DateTime)
-		row, found, err := db.One[Student](s.db, `
-			UPDATE students SET cooldown_until = ? WHERE id = ? AND deleted_at IS NULL
-			RETURNING id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until`, cooldownUntil, id)
+		var row Student
+		var found bool
+		err = s.db.InTx(func(tx *sqlx.Tx) error {
+			res, err := tx.Exec("UPDATE students SET cooldown_until = ? WHERE id = ? AND deleted_at IS NULL", cooldownUntil, id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+
+			row, found, err = getStudent(tx, id)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -695,11 +706,23 @@ func (s *Server) studentRoutes() {
 		}
 
 		// End the cooldown now rather than erasing it, so its end still counts for the queue position.
-		row, found, err := db.One[Student](s.db, `
-			UPDATE students
-			SET cooldown_until = CASE WHEN cooldown_until > datetime('now') THEN datetime('now') ELSE cooldown_until END
-			WHERE id = ? AND deleted_at IS NULL
-			RETURNING id, first_name, last_name, email, membership_id, preferred_days, active, cooldown_until`, id)
+		var row Student
+		var found bool
+		err := s.db.InTx(func(tx *sqlx.Tx) error {
+			res, err := tx.Exec(`
+				UPDATE students
+				SET cooldown_until = CASE WHEN cooldown_until > UTC_TIMESTAMP() THEN UTC_TIMESTAMP() ELSE cooldown_until END
+				WHERE id = ? AND deleted_at IS NULL`, id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+
+			row, found, err = getStudent(tx, id)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -736,7 +759,7 @@ func (s *Server) studentRoutes() {
 		}
 
 		res, err := s.db.Exec(`
-			UPDATE students SET invite_next_at = CASE WHEN ? THEN datetime('now') END
+			UPDATE students SET invite_next_at = CASE WHEN ? THEN UTC_TIMESTAMP() END
 			WHERE id = ? AND deleted_at IS NULL`, *in.Enabled, id)
 		if err != nil {
 			return err

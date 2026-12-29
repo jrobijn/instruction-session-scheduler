@@ -7,4 +7,4 @@ INSERT INTO disciplines (name) VALUES
   ('Klein Kaliber Geweer'),
   ('Klein Kaliber Pistool'),
   ('Klein Kaliber Revolver')
-ON CONFLICT (name) DO NOTHING;
+ON DUPLICATE KEY UPDATE name = name;

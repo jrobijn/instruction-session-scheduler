@@ -20,6 +20,14 @@ type Group struct {
 	CooldownMemberPriority    string `db:"cooldown_member_priority" json:"cooldown_member_priority"`
 }
 
+func getGroup(q db.Querier, id int64) (Group, bool, error) {
+	return db.One[Group](q, `
+		SELECT id, name, color, is_default, active,
+			new_member_priority, reactivated_member_priority, cooldown_member_priority
+		FROM groups
+		WHERE id = ?`, id)
+}
+
 // GroupRef names a group, e.g. one a discipline is linked to.
 type GroupRef struct {
 	ID   int64  `db:"id" json:"id"`
@@ -76,7 +84,7 @@ func (s *Server) groupRoutes() {
 			RETURNING id, name, color, is_default, active,
 				new_member_priority, reactivated_member_priority, cooldown_member_priority`,
 			in.Name, in.Color)
-		if isUniqueErr(err, "groups.name") {
+		if isUniqueErr(err, "groups_name") {
 			httpx.Error(w, http.StatusConflict, "A group with this name already exists")
 			return nil
 		}
@@ -123,20 +131,31 @@ func (s *Server) groupRoutes() {
 				return nil
 			}
 		}
-		row, found, err := db.One[Group](s.db, `
-			UPDATE groups SET
-				name = COALESCE(?, name),
-				active = COALESCE(?, active),
-				color = COALESCE(?, color),
-				new_member_priority = COALESCE(?, new_member_priority),
-				reactivated_member_priority = COALESCE(?, reactivated_member_priority),
-				cooldown_member_priority = COALESCE(?, cooldown_member_priority)
-			WHERE id = ?
-			RETURNING id, name, color, is_default, active,
-				new_member_priority, reactivated_member_priority, cooldown_member_priority`,
-			in.Name, in.Active, in.Color,
-			in.NewMemberPriority, in.ReactivatedMemberPriority, in.CooldownMemberPriority, id)
-		if isUniqueErr(err, "groups.name") {
+		var row Group
+		var found bool
+		err = s.db.InTx(func(tx *sqlx.Tx) error {
+			res, err := tx.Exec(`
+				UPDATE groups SET
+					name = COALESCE(?, name),
+					active = COALESCE(?, active),
+					color = COALESCE(?, color),
+					new_member_priority = COALESCE(?, new_member_priority),
+					reactivated_member_priority = COALESCE(?, reactivated_member_priority),
+					cooldown_member_priority = COALESCE(?, cooldown_member_priority)
+				WHERE id = ?`,
+				in.Name, in.Active, in.Color,
+				in.NewMemberPriority, in.ReactivatedMemberPriority, in.CooldownMemberPriority, id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+
+			row, found, err = getGroup(tx, id)
+			return err
+		})
+		if isUniqueErr(err, "groups_name") {
 			httpx.Error(w, http.StatusConflict, "A group with this name already exists")
 			return nil
 		}
@@ -189,16 +208,19 @@ func (s *Server) groupRoutes() {
 		var row Group
 		var found bool
 		err := s.db.InTx(func(tx *sqlx.Tx) error {
-			var err error
-			row, found, err = db.One[Group](tx, `
-				UPDATE groups SET is_default = 1 WHERE id = ?
-				RETURNING id, name, color, is_default, active,
-					new_member_priority, reactivated_member_priority, cooldown_member_priority`, id)
-			if err != nil || !found {
+			res, err := tx.Exec("UPDATE groups SET is_default = 1 WHERE id = ?", id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+
+			if _, err := tx.Exec("UPDATE groups SET is_default = 0 WHERE is_default = 1 AND id != ?", id); err != nil {
 				return err
 			}
 
-			_, err = tx.Exec("UPDATE groups SET is_default = 0 WHERE is_default = 1 AND id != ?", id)
+			row, found, err = getGroup(tx, id)
 			return err
 		})
 		if err != nil {
@@ -221,10 +243,20 @@ func (s *Server) groupRoutes() {
 			return nil
 		}
 
-		row, found, err := db.One[Group](s.db, `
-			UPDATE groups SET is_default = 0 WHERE id = ?
-			RETURNING id, name, color, is_default, active,
-				new_member_priority, reactivated_member_priority, cooldown_member_priority`, id)
+		var row Group
+		var found bool
+		err := s.db.InTx(func(tx *sqlx.Tx) error {
+			res, err := tx.Exec("UPDATE groups SET is_default = 0 WHERE id = ?", id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+
+			row, found, err = getGroup(tx, id)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -362,7 +394,7 @@ func (s *Server) groupRoutes() {
 				return err
 			}
 
-			_, err := tx.Exec("INSERT INTO student_groups (student_id, group_id, joined_at) VALUES (?, ?, datetime('now'))", studentID, id)
+			_, err := tx.Exec("INSERT INTO student_groups (student_id, group_id, joined_at) VALUES (?, ?, UTC_TIMESTAMP())", studentID, id)
 			return err
 		})
 		if err != nil {
@@ -438,7 +470,7 @@ func (s *Server) groupRoutes() {
 			WHERE s.active = 1
 				AND s.deleted_at IS NULL
 				AND s.id NOT IN (SELECT student_id FROM student_groups WHERE group_id = ?)
-				AND (s.first_name || ' ' || s.last_name LIKE ? OR s.email LIKE ?)
+				AND (CONCAT(s.first_name, ' ', s.last_name) LIKE ? OR s.email LIKE ?)
 			ORDER BY s.last_name ASC, s.first_name ASC
 			LIMIT 20`, id, like, like)
 		if err != nil {
@@ -509,7 +541,7 @@ func (s *Server) groupRoutes() {
 		}
 
 		_, err = s.db.Exec("INSERT INTO discipline_groups (discipline_id, group_id) VALUES (?, ?)", disciplineID, id)
-		if isUniqueErr(err, "discipline_groups.discipline_id", "discipline_groups.group_id") {
+		if isUniqueErr(err, "PRIMARY") {
 			httpx.Error(w, http.StatusConflict, "Already assigned")
 			return nil
 		}

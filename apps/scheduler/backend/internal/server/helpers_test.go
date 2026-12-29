@@ -1,55 +1,57 @@
 package server
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/db/dbtest"
 )
 
 // These tables pin the edge cases of small helpers.
 
 func TestIsUniqueErr(t *testing.T) {
-	conn, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
+	d := dbtest.Empty(t)
+	for _, q := range []string{
+		"CREATE TABLE t (a VARCHAR(20), ab VARCHAR(20), b INT, c INT, CONSTRAINT t_a UNIQUE (a), CONSTRAINT t_ab UNIQUE (ab), CONSTRAINT t_b_c UNIQUE (b, c))",
+		"CREATE TABLE p (x INT, y INT, PRIMARY KEY (x, y))",
+		"INSERT INTO t VALUES ('a', 'ab', 1, 1), ('x'' for key ''t_ab', 'q', 3, 3)",
+		"INSERT INTO p VALUES (1, 1)",
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
 	}
-	defer conn.Close()
 
-	conn.SetMaxOpenConns(1) // every connection to :memory: is its own database
-	if _, err := conn.Exec(`
-		CREATE TABLE t (a TEXT UNIQUE, ab TEXT UNIQUE, b INT, c INT, UNIQUE(b, c));
-		CREATE TABLE p (x INT, y INT, PRIMARY KEY(x, y));
-		INSERT INTO t VALUES ('a', 'ab', 1, 1);
-		INSERT INTO p VALUES (1, 1);`); err != nil {
-		t.Fatal(err)
-	}
-	insert := func(q string) error { _, err := conn.Exec(q); return err }
+	insert := func(q string) error { _, err := d.Exec(q); return err }
 	dupA := insert("INSERT INTO t VALUES ('a', 'x', 2, 2)")
 	dupAB := insert("INSERT INTO t VALUES ('x', 'ab', 2, 2)")
 	dupBC := insert("INSERT INTO t VALUES ('x', 'y', 1, 1)")
 	dupPK := insert("INSERT INTO p VALUES (1, 1)")
+	// A duplicate of t_a whose value reads like the end of a message about t_ab.
+	dupLookalike := insert("INSERT INTO t VALUES ('x'' for key ''t_ab', 'r', 4, 4)")
 
 	for _, tc := range []struct {
-		name    string
-		err     error
-		columns []string
-		want    bool
+		name string
+		err  error
+		key  string
+		want bool
 	}{
-		{"single column", dupA, []string{"t.a"}, true},
-		{"other column", dupA, []string{"t.ab"}, false},
-		{"column name prefix", dupAB, []string{"t.a"}, false},
-		{"composite", dupBC, []string{"t.b", "t.c"}, true},
-		{"composite subset", dupBC, []string{"t.b"}, false},
-		{"composite primary key", dupPK, []string{"p.x", "p.y"}, true},
-		{"nil", nil, []string{"t.a"}, false},
-		{"untyped error", errors.New("UNIQUE constraint failed: t.a"), []string{"t.a"}, false},
+		{"single column", dupA, "t_a", true},
+		{"other key", dupA, "t_ab", false},
+		{"key name prefix", dupAB, "t_a", false},
+		{"composite", dupBC, "t_b_c", true},
+		{"primary key", dupPK, "PRIMARY", true},
+		{"value that names another key", dupLookalike, "t_a", true},
+		{"key named in the value", dupLookalike, "t_ab", false},
+		{"nil", nil, "t_a", false},
+		{"untyped error", errors.New("Duplicate entry 'a' for key 't_a'"), "t_a", false},
 	} {
-		if got := isUniqueErr(tc.err, tc.columns...); got != tc.want {
-			t.Errorf("%s: isUniqueErr(%v, %v) = %v", tc.name, tc.err, tc.columns, got)
+		if got := isUniqueErr(tc.err, tc.key); got != tc.want {
+			t.Errorf("%s: isUniqueErr(%v, %q) = %v", tc.name, tc.err, tc.key, got)
 		}
 	}
 }

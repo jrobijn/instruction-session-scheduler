@@ -28,7 +28,7 @@ type Notification struct {
 	StudentName       string           `db:"student_name" json:"student_name"`
 	SessionDate       string           `db:"session_date" json:"session_date"`
 	TimeslotStartTime *string          `db:"timeslot_start_time" json:"timeslot_start_time"`
-	Read              int64            `db:"read" json:"read"`
+	Read              int64            `db:"is_read" json:"read"`
 	CreatedAt         string           `db:"created_at" json:"created_at"`
 }
 
@@ -52,7 +52,7 @@ func (s *Server) notificationRoutes() {
 		}
 
 		notifications, err := db.Many[Notification](s.db, `
-			SELECT id, type, invitation_id, session_id, student_name, session_date, timeslot_start_time, read, created_at
+			SELECT id, type, invitation_id, session_id, student_name, session_date, timeslot_start_time, is_read, created_at
 			FROM notifications
 			ORDER BY created_at DESC, id DESC
 			LIMIT ? OFFSET ?`, limit, offset)
@@ -81,7 +81,7 @@ func (s *Server) notificationRoutes() {
 			return nil
 		}
 
-		res, err := s.db.Exec("UPDATE notifications SET read = 1 WHERE id = ?", id)
+		res, err := s.db.Exec("UPDATE notifications SET is_read = 1 WHERE id = ?", id)
 		if err != nil {
 			return err
 		}
@@ -101,7 +101,7 @@ func (s *Server) notificationRoutes() {
 	})
 
 	s.adminRoute("POST /api/notifications/read-all", func(w http.ResponseWriter, r *http.Request) error {
-		if _, err := s.db.Exec("UPDATE notifications SET read = 1 WHERE read = 0"); err != nil {
+		if _, err := s.db.Exec("UPDATE notifications SET is_read = 1 WHERE is_read = 0"); err != nil {
 			return err
 		}
 
@@ -112,7 +112,7 @@ func (s *Server) notificationRoutes() {
 }
 
 func (s *Server) unreadCount() (int64, error) {
-	return db.Get[int64](s.db, "SELECT COUNT(*) FROM notifications WHERE read = 0")
+	return db.Get[int64](s.db, "SELECT COUNT(*) FROM notifications WHERE is_read = 0")
 }
 
 // notifyInvitation records a notification about a student's invitation, such as invitation_confirmed.
@@ -132,7 +132,7 @@ func (s *Server) createNotification(typ NotificationType, invitationID any, sess
 	notification, err := db.Get[Notification](s.db, `
 		INSERT INTO notifications (type, invitation_id, session_id, student_name, session_date, timeslot_start_time)
 		VALUES (?, ?, ?, ?, ?, ?)
-		RETURNING id, type, invitation_id, session_id, student_name, session_date, timeslot_start_time, read, created_at`,
+		RETURNING id, type, invitation_id, session_id, student_name, session_date, timeslot_start_time, is_read, created_at`,
 		typ, invitationID, sessionID, studentName, sessionDate, startTime)
 	if err != nil {
 		log.Printf("notify: create %s for session %d: %v", typ, sessionID, err)

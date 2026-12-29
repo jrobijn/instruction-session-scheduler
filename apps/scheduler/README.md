@@ -24,7 +24,13 @@ A web application for scheduling instruction sessions at a sports club. Features
 
 Commands start from the repository root.
 
-### 1. Backend
+### 1. Database
+
+```bash
+docker compose -f docker-compose.dev.yml up -d --build   # MariaDB on localhost:3306 with the current schema, for the backend and its tests
+```
+
+### 2. Backend
 
 ```bash
 cd apps/scheduler/backend
@@ -32,7 +38,7 @@ cp .env.example .env     # Edit .env with your settings
 go run .                 # Starts on http://localhost:3001 (needs Go 1.26+)
 ```
 
-### 2. Frontend
+### 3. Frontend
 
 ```bash
 cd apps/scheduler/frontend
@@ -40,18 +46,16 @@ npm install
 npm run dev              # Starts on http://localhost:5173, proxies /api to the backend
 ```
 
-### 3. Login
+### 4. Login
 
 Open http://localhost:5173 and log in with the password set in `backend/.env` (default: `changeme`).
 
-### 4. Dummy data (optional)
+### 5. Dummy data (optional)
 
 `data/` holds SQL scripts with dummy disciplines, instructors and students for local development. Load them into the development database:
 
 ```bash
-cd apps/scheduler/backend
-go run . -migrate                    # creates data.db with the current schema, if needed
-cat ../data/*.sql | sqlite3 data.db
+cat apps/scheduler/data/*.sql | docker compose -f docker-compose.dev.yml exec -T mariadb mariadb -uscheduler -pscheduler scheduler
 ```
 
 The scripts skip rows whose name or email is already taken, so running them again changes nothing.
@@ -68,7 +72,7 @@ Edit `backend/.env` (see [backend/README.md](backend/README.md) for all variable
 | `FRONTEND_URL` | Frontend URL for email links | `http://localhost:5173` |
 | `ADMIN_PASSWORD` | Password for admin login | *(required)* |
 | `JWT_SECRET` | JWT signing key | Falls back to `ADMIN_PASSWORD` |
-| `DB_PATH` | SQLite database file path | `./data.db` |
+| `DB_DSN` | MariaDB database: `user:password@tcp(host:3306)/database` | the `docker-compose.dev.yml` database |
 | `SMTP_HOST` | SMTP server for sending emails | — |
 | `SMTP_PORT` | SMTP port | `587` |
 | `SMTP_SECURE` | Use TLS from the start (true) or STARTTLS (false) | `false` |
@@ -173,9 +177,9 @@ There is no stored priority number; the queue is derived from invitation history
 
 ## Tech Stack
 
-- **Backend**: Go (standard library HTTP server and SMTP client), SQLite via the pure-Go `modernc.org/sqlite` driver (WAL mode)
+- **Backend**: Go (standard library HTTP server and SMTP client), MariaDB via `go-sql-driver/mysql`
 - **Frontend**: React, TypeScript, Vite, React Router
-- **Database**: SQLite (file-based, no separate DB server needed)
+- **Database**: MariaDB 12.3 (LTS), shared with the club's other apps; the scheduler has its own database on it
 - **Real-Time**: Server-Sent Events (SSE) for live admin updates
 - **i18n**: English and Dutch (extensible)
 
@@ -191,10 +195,12 @@ docker build -f apps/scheduler/Dockerfile -t session-scheduler .
 
 ### Run
 
+In production, `docker-compose.yml` at the repository root runs the scheduler together with MariaDB and the migrations: see [Deploying](../../database/README.md#deploying). To run only the image, against a MariaDB server of your own:
+
 ```bash
 docker run -p 3000:3000 \
-  -v scheduler-data:/data \
   -e ADMIN_PASSWORD=changeme \
+  -e DB_DSN='scheduler:<password>@tcp(<mariadb-host>:3306)/scheduler' \
   --log-opt max-size=10m --log-opt max-file=5 \
   session-scheduler
 ```
@@ -209,7 +215,7 @@ To check the mail server's TLS settings without sending email, see [backend/READ
 |----------|-------------|---------|
 | `ADMIN_PASSWORD` | Password for admin login | *(required)* |
 | `PORT` | Server port | `3000` |
-| `DB_PATH` | SQLite database file path | `/data/data.db` |
+| `DB_DSN` | MariaDB database: `user:password@tcp(host:3306)/database` | *(required)* |
 | `JWT_SECRET` | JWT signing key | Falls back to `ADMIN_PASSWORD` |
 | `SMTP_HOST` | SMTP server for sending emails | — |
 | `SMTP_PORT` | SMTP port | `587` |
@@ -232,7 +238,7 @@ Every line starts with a prefix for the part of the server that wrote it, so `do
 | `timer:` | Invitation expiry timers: restored at startup, each timer firing, failed expiries, recovered panics |
 | `invite:` | Invitation changes the request line can't identify: confirmed, declined and cancelled by students, expired, and the replacement invited for a vacated spot (or why there was none) |
 | `notify:` | Notifications that could not be created or pushed to open admin pages |
-| `db:` | Migrations and backups made before migrating |
+| `import:` | The one-off import from SQLite: rows copied per table, and each row that could not be imported |
 | `server:` | Startup, shutdown, internal errors (500s) and failed live updates to the sessions list |
 | `sse:`, `httpx:` | Failures encoding an event or a response |
 
@@ -242,14 +248,48 @@ IP addresses can be personal data, so keep the logs bounded. Docker's default `j
 { "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "5" } }
 ```
 
-### Data Persistence
+### Database
 
-The SQLite database is stored at `/data/data.db` inside the container. Mount a volume to persist data across container restarts:
+The data lives in the MariaDB database `DB_DSN` names, not in the container. The scheduler's database user needs full rights on its own database only.
+
+- **Upgrading:** all apps are upgraded together: stop them, back up, migrate, start them (see [database/README.md](../../database/README.md#deploying)). The server refuses to start on a database at another migration than the one it was built with.
+- **Database user:** the scheduler's user only needs to read and write rows in its own database (see [Users and permissions](../../database/README.md#users-and-permissions)).
+
+- **One container at a time:** invitation expiry timers live in the server's memory. Stop the old container before starting a new one, and never run two against the same database.
+
+### Moving from SQLite
+
+Versions before MariaDB kept the data in a SQLite file in the `scheduler-data` volume (`/data/data.db`). The server copies it into MariaDB once with `-import-sqlite`. The import needs the SQLite database at its last migration (the last SQLite version of the server has it), and an empty, migrated MariaDB database. It copies every table in one transaction, and commits only if every row went in. Rows MariaDB refuses are all listed, for example two emails that only differ in case, which MariaDB treats as the same. It opens the SQLite file read-only, so the old version keeps working on it.
+
+**1. Prepare MariaDB** on the server: fill in `.env` (see [First start](../../database/README.md#first-start)), then start MariaDB and create the database, but not the scheduler yet:
 
 ```bash
-# Named volume (recommended)
-docker run -v scheduler-data:/data ...
-
-# Bind mount to a host directory
-docker run -v /path/on/host:/data ...
+docker tag session-scheduler session-scheduler:sqlite   # keep the old image: the build replaces it
+docker compose build
+docker compose up -d mariadb migrate
 ```
+
+**2. Rehearse** on a copy, while the old version keeps running. Copy the volume's files, `data.db` and, if present, `data.db-wal` and `data.db-shm`, then check the copy against a scratch database (here the one `docker-compose.dev.yml` starts):
+
+```bash
+docker run --rm -v scheduler-data:/data -v "$PWD":/out alpine sh -c 'cp /data/data.db* /out/'
+MIGRATE_DSN='root:dev@tcp(127.0.0.1:3306)/' go run ./database/cmd/migrate -app scheduler -database rehearsal
+cd apps/scheduler/backend
+DB_DSN='root:dev@tcp(127.0.0.1:3306)/rehearsal' go run . -import-sqlite ../../../data.db -dry-run
+```
+
+Fix what it reports in the old version (for example, merge students whose emails only differ in case), and repeat until the dry run is clean.
+
+**3. Switch over:**
+
+```bash
+docker stop scheduler      # the old container: SQLite closes cleanly
+docker compose run --rm -v scheduler-data:/old scheduler ./server -import-sqlite /old/data.db -dry-run
+docker compose run --rm -v scheduler-data:/old scheduler ./server -import-sqlite /old/data.db
+docker compose up -d       # start the new version
+```
+
+Mount the volume read-write for the import, even though it only reads: SQLite needs to write next to a database in WAL mode.
+
+**Going back:** the volume is unchanged, so starting the old image (`session-scheduler:sqlite`) on it again restores the old version, without what was changed in MariaDB since.
+

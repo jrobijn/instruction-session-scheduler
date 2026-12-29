@@ -25,6 +25,9 @@ func (e *testEnv) expire(invitationID int64) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+
+	// Like a request: wait for the replacement's email and its outcome.
+	e.srv.mailer.Wait()
 }
 
 func TestExpiredInvitationIsReplaced(t *testing.T) {
@@ -58,8 +61,8 @@ func TestExpiryRollsBackWhenReplacementFails(t *testing.T) {
 	f, _ := invitedPair(t)
 	a := toInt64(f.invitationOf("A")["id"])
 	mailBefore, before := len(f.sentMail()), f.invitationCount()
-	f.exec(`CREATE TRIGGER fail_replacement BEFORE INSERT ON invitations
-		BEGIN SELECT RAISE(ABORT, 'replacement failed'); END`)
+	f.exec(`CREATE TRIGGER fail_replacement BEFORE INSERT ON invitations FOR EACH ROW
+		SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'replacement failed'`)
 
 	f.srv.mu.Lock()
 	err := f.srv.inTx(func(t *txn) error { return t.expireInvitation(a) })
@@ -199,7 +202,7 @@ func TestStartRehydratesPendingTimers(t *testing.T) {
 func TestExpirySettingChangeReschedulesTimers(t *testing.T) {
 	f, _ := invitedPair(t)
 	id := toInt64(f.invitationOf("A")["id"])
-	f.exec("UPDATE invitations SET invited_at = datetime('now', '-30 minutes') WHERE id = ?", id)
+	f.exec("UPDATE invitations SET invited_at = UTC_TIMESTAMP() - INTERVAL 30 MINUTE WHERE id = ?", id)
 
 	// With a 10 minute window the 30 minute old invitation is overdue and expires at once.
 	f.admin(http.MethodPut, "/api/settings/invitation_expiry_minutes", map[string]any{"value": "10"}).status(http.StatusOK)

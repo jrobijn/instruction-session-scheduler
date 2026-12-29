@@ -49,7 +49,7 @@ func TestLoadBuddyGroups(t *testing.T) {
 	e.student("Alone", g)
 	bg := e.buddies(c, gone, a, loose) // added out of id order
 	other := e.buddies(b)
-	e.exec("UPDATE students SET deleted_at = datetime('now') WHERE id = ?", gone)
+	e.exec("UPDATE students SET deleted_at = UTC_TIMESTAMP() WHERE id = ?", gone)
 
 	got, err := loadBuddyGroups(e.srv.db)
 	if err != nil {

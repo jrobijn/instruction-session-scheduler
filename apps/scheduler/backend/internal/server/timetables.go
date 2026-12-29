@@ -25,8 +25,8 @@ type Timetable struct {
 	Active    int64           `db:"active" json:"active"`
 }
 
-func (s *Server) getTimetable(id int64) (Timetable, bool, error) {
-	return db.One[Timetable](s.db, "SELECT id, name, status, is_default, active FROM timetables WHERE id = ?", id)
+func getTimetable(q db.Querier, id int64) (Timetable, bool, error) {
+	return db.One[Timetable](q, "SELECT id, name, status, is_default, active FROM timetables WHERE id = ?", id)
 }
 
 type Timeslot struct {
@@ -97,7 +97,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		t, found, err := s.getTimetable(id)
+		t, found, err := getTimetable(s.db, id)
 		if err != nil {
 			return err
 		}
@@ -167,7 +167,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		t, found, err := s.getTimetable(id)
+		t, found, err := getTimetable(s.db, id)
 		if err != nil {
 			return err
 		}
@@ -192,7 +192,15 @@ func (s *Server) timetableRoutes() {
 				return nil
 			}
 
-			if t, err = db.Get[Timetable](s.db, "UPDATE timetables SET name = ? WHERE id = ? RETURNING id, name, status, is_default, active", *in.Name, id); err != nil {
+			if err := s.db.InTx(func(tx *sqlx.Tx) error {
+				if _, err := tx.Exec("UPDATE timetables SET name = ? WHERE id = ?", *in.Name, id); err != nil {
+					return err
+				}
+
+				var err error
+				t, _, err = getTimetable(tx, id)
+				return err
+			}); err != nil {
 				return err
 			}
 		}
@@ -208,7 +216,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		t, found, err := s.getTimetable(id)
+		t, found, err := getTimetable(s.db, id)
 		if err != nil {
 			return err
 		}
@@ -251,7 +259,16 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		row, err := db.Get[Timetable](s.db, "UPDATE timetables SET status = 'saved' WHERE id = ? RETURNING id, name, status, is_default, active", id)
+		var row Timetable
+		err = s.db.InTx(func(tx *sqlx.Tx) error {
+			if _, err := tx.Exec("UPDATE timetables SET status = 'saved' WHERE id = ?", id); err != nil {
+				return err
+			}
+
+			var err error
+			row, _, err = getTimetable(tx, id)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -267,7 +284,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		t, found, err := s.getTimetable(id)
+		t, found, err := getTimetable(s.db, id)
 		if err != nil {
 			return err
 		}
@@ -309,14 +326,27 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		// Deactivating clears the default flag. The right-hand sides see the
-		// pre-update row, so `active = 1` in the CASE means "being deactivated".
-		newActive, found, err := db.One[int64](s.db, `
-			UPDATE timetables
-			SET active = 1 - active,
-			    is_default = CASE WHEN active = 1 THEN 0 ELSE is_default END
-			WHERE id = ?
-			RETURNING active`, id)
+		// Deactivating clears the default flag. is_default is assigned first so its CASE reads
+		// the old active on any database: SQLite evaluates every right-hand side against the
+		// old row, MariaDB assigns left to right.
+		var newActive int64
+		var found bool
+		err := s.db.InTx(func(tx *sqlx.Tx) error {
+			res, err := tx.Exec(`
+				UPDATE timetables
+				SET is_default = CASE WHEN active = 1 THEN 0 ELSE is_default END,
+				    active = 1 - active
+				WHERE id = ?`, id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+
+			newActive, found, err = db.One[int64](tx, "SELECT active FROM timetables WHERE id = ?", id)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -422,7 +452,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		t, found, err := s.getTimetable(id)
+		t, found, err := getTimetable(s.db, id)
 		if err != nil {
 			return err
 		}
@@ -537,7 +567,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		t, found, err := s.getTimetable(id)
+		t, found, err := getTimetable(s.db, id)
 		if err != nil {
 			return err
 		}
@@ -552,7 +582,7 @@ func (s *Server) timetableRoutes() {
 		}
 
 		row, err := db.Get[Timeslot](s.db, "INSERT INTO timeslots (timetable_id, start_time) VALUES (?, ?) RETURNING id, timetable_id, start_time", id, in.StartTime)
-		if isUniqueErr(err, "timeslots.timetable_id", "timeslots.start_time") {
+		if isUniqueErr(err, "timeslots_timetable_start_time") {
 			httpx.Error(w, http.StatusConflict, "A timeslot with this start time already exists in this timetable")
 			return nil
 		}
@@ -571,7 +601,7 @@ func (s *Server) timetableRoutes() {
 			return nil
 		}
 
-		t, found, err := s.getTimetable(id)
+		t, found, err := getTimetable(s.db, id)
 		if err != nil {
 			return err
 		}

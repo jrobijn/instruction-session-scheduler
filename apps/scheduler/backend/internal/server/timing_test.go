@@ -146,7 +146,7 @@ func TestExpiryMinutesSetting(t *testing.T) {
 		}
 	}
 
-	e.exec("DELETE FROM settings WHERE key = 'invitation_expiry_minutes'")
+	e.exec("DELETE FROM settings WHERE name = 'invitation_expiry_minutes'")
 	if got := expiryMinutes(e.srv.db); got != 120 {
 		t.Errorf("default expiryMinutes = %v, want 120", got)
 	}

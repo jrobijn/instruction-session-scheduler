@@ -3,12 +3,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -18,6 +21,8 @@ import (
 	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/db"
 	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/email"
 	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/server"
+	"github.com/jrobijn/instruction-session-scheduler/apps/scheduler/backend/internal/sqliteimport"
+	"github.com/jrobijn/instruction-session-scheduler/database"
 	"github.com/jrobijn/instruction-session-scheduler/internal/sse"
 )
 
@@ -30,26 +35,32 @@ func main() {
 // run holds the body of main so that its deferred cleanup still runs on failure, which
 // log.Fatal in main would skip.
 func run() error {
-	migrateOnly := flag.Bool("migrate", false, "apply pending database migrations, then exit (the server also applies them on startup)")
+	importFrom := flag.String("import-sqlite", "", "copy the data of this SQLite database (from before MariaDB) into the empty MariaDB database, then exit")
+	dryRun := flag.Bool("dry-run", false, "with -import-sqlite: check everything and report, but import nothing")
 	flag.Parse()
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 
-	database, err := db.Open(cfg.DBPath)
+	// The DSN holds the password, so messages name the database by its name and server.
+	where := "from DB_DSN"
+	if c, err := database.Config(cfg.DBDSN); err == nil {
+		where = fmt.Sprintf("%s on %s", c.DBName, c.Addr)
+	}
+
+	conn, err := db.Open(cfg.DBDSN)
 	if err != nil {
-		return fmt.Errorf("open database %s: %w", cfg.DBPath, err)
+		return fmt.Errorf("open database %s: %w", where, err)
 	}
-	defer database.Close()
+	defer conn.Close()
 
-	if err := database.Migrate(context.Background()); err != nil {
-		return fmt.Errorf("migrate database %s: %w", cfg.DBPath, err)
+	if err := conn.CheckSchema(context.Background()); err != nil {
+		return fmt.Errorf("database %s: %w", where, err)
 	}
 
-	if *migrateOnly {
-		log.Printf("db: %s is up to date", cfg.DBPath)
-		return nil
+	if *importFrom != "" {
+		return importSQLite(conn, *importFrom, where, *dryRun)
 	}
 
 	mailer := email.New(email.Config{
@@ -57,7 +68,7 @@ func run() error {
 		Secure: cfg.SMTPSecure, FrontendURL: cfg.FrontendURL, PreviewDir: cfg.EmailPreviewDir,
 	})
 	hub := sse.NewHub()
-	app := server.New(cfg, database, hub, mailer)
+	app := server.New(cfg, conn, hub, mailer)
 	app.Start()
 	defer app.Stop()
 
@@ -96,6 +107,35 @@ func run() error {
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
+	}
+
+	return nil
+}
+
+// importSQLite runs the one-off import from SQLite and logs what it copied or why it didn't.
+func importSQLite(conn *db.DB, path, where string, dryRun bool) error {
+	report, err := sqliteimport.Run(context.Background(), path, conn, dryRun)
+	for _, p := range report.Problems {
+		log.Printf("import: %s", p)
+	}
+
+	if err != nil && !errors.Is(err, sqliteimport.ErrProblems) {
+		return fmt.Errorf("import %s: %w", path, err)
+	}
+
+	total := 0
+	for _, table := range slices.Sorted(maps.Keys(report.Rows)) {
+		log.Printf("import: %s: %d rows", table, report.Rows[table])
+		total += report.Rows[table]
+	}
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("import %s: %d %w", path, len(report.Problems), err)
+	case dryRun:
+		log.Printf("import: dry run: %d rows from %s would be imported into %s; nothing was changed", total, path, where)
+	default:
+		log.Printf("import: imported %d rows from %s into %s", total, path, where)
 	}
 
 	return nil

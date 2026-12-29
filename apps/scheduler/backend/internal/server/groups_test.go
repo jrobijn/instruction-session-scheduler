@@ -118,7 +118,7 @@ func TestGroupMembersList(t *testing.T) {
 	d := f.student("D", g)
 	f.exec("UPDATE students SET active = 0, cooldown_until = '2030-02-01 00:00:00' WHERE id = ?", d)
 	gone := f.student("Gone", g)
-	f.exec("UPDATE students SET deleted_at = datetime('now') WHERE id = ?", gone)
+	f.exec("UPDATE students SET deleted_at = UTC_TIMESTAMP() WHERE id = ?", gone)
 	f.buddies(a, b)
 
 	// C's buddies are in another group and in none: never invited together with C.

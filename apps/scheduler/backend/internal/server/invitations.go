@@ -54,7 +54,7 @@ const selectInvitationDetails = `
 	SELECT inv.id, inv.session_id, inv.student_id, inv.timeslot_id, inv.slot_id, inv.group_id,
 		inv.token, inv.status, inv.invited_at,
 		ts.date AS session_date, ts.status AS session_status, ts.notes AS session_notes,
-		s.first_name || ' ' || s.last_name AS student_name, s.email AS student_email,
+		CONCAT(s.first_name, ' ', s.last_name) AS student_name, s.email AS student_email,
 		tslot.start_time, COALESCE(d.name, '') AS discipline_name
 	FROM invitations inv
 	JOIN training_sessions ts ON ts.id = inv.session_id
@@ -200,7 +200,7 @@ func (s *Server) invitationRoutes() {
 		// Loaded before confirming, so a failed lookup changes nothing.
 		var discName, discAbbr *string
 		if in.DisciplineID != nil {
-			d, found, err := s.getDiscipline(*in.DisciplineID)
+			d, found, err := getDiscipline(s.db, *in.DisciplineID)
 			if err != nil {
 				return err
 			}
@@ -209,7 +209,7 @@ func (s *Server) invitationRoutes() {
 			}
 		}
 
-		if _, err := s.db.Exec("UPDATE invitations SET status = 'confirmed', discipline_id = ?, responded_at = datetime('now') WHERE id = ?", in.DisciplineID, invID); err != nil {
+		if _, err := s.db.Exec("UPDATE invitations SET status = 'confirmed', discipline_id = ?, responded_at = UTC_TIMESTAMP() WHERE id = ?", in.DisciplineID, invID); err != nil {
 			return err
 		}
 
@@ -273,7 +273,7 @@ func (s *Server) invitationRoutes() {
 
 		invID, sessionID := inv.ID, inv.SessionID
 		err = s.inTx(func(t *txn) error {
-			if _, err := t.q.Exec("UPDATE invitations SET status = 'declined', responded_at = datetime('now') WHERE id = ?", invID); err != nil {
+			if _, err := t.q.Exec("UPDATE invitations SET status = 'declined', responded_at = UTC_TIMESTAMP() WHERE id = ?", invID); err != nil {
 				return err
 			}
 
@@ -328,7 +328,7 @@ func (s *Server) invitationRoutes() {
 			StartTime: inv.StartTime, DisciplineName: inv.DisciplineName, ClubName: clubName(s.db), Locale: emailLocale(s.db),
 		}
 		err = s.inTx(func(t *txn) error {
-			if _, err := t.q.Exec("UPDATE invitations SET status = 'cancelled', responded_at = datetime('now') WHERE id = ?", invID); err != nil {
+			if _, err := t.q.Exec("UPDATE invitations SET status = 'cancelled', responded_at = UTC_TIMESTAMP() WHERE id = ?", invID); err != nil {
 				return err
 			}
 
@@ -394,7 +394,7 @@ func (t *txn) sendInvitation(invitationID int64) error {
 	}
 
 	// Set again once the email has gone out.
-	invitedAt := t.now.UTC().Format(time.DateTime) // the format of datetime('now')
+	invitedAt := t.now.UTC().Format(time.DateTime) // the format of UTC_TIMESTAMP()
 	if _, err := t.q.Exec("UPDATE invitations SET status = 'sending', invited_at = ? WHERE id = ?", invitedAt, invitationID); err != nil {
 		return err
 	}
@@ -450,7 +450,7 @@ func (t *txn) markInvitationEmailSent(invitationID int64) error {
 
 	switch inv.Status {
 	case InvitationSending:
-		invitedAt := t.now.UTC().Format(time.DateTime) // the format of datetime('now')
+		invitedAt := t.now.UTC().Format(time.DateTime) // the format of UTC_TIMESTAMP()
 		if _, err := t.q.Exec("UPDATE invitations SET status = 'invited', invited_at = ? WHERE id = ?", invitedAt, invitationID); err != nil {
 			return err
 		}
@@ -541,7 +541,7 @@ func (t *txn) withdrawInvitation(invitationID int64) error {
 		return err
 	}
 
-	if _, err := t.q.Exec("UPDATE invitations SET status = 'withdrawn', responded_at = datetime('now') WHERE id = ?", inv.ID); err != nil {
+	if _, err := t.q.Exec("UPDATE invitations SET status = 'withdrawn', responded_at = UTC_TIMESTAMP() WHERE id = ?", inv.ID); err != nil {
 		return err
 	}
 
@@ -615,7 +615,7 @@ func (t *txn) expireInvitation(invitationID int64) error {
 		newStatus = InvitationInvalidated
 	}
 
-	if _, err := t.q.Exec("UPDATE invitations SET status = ?, responded_at = datetime('now') WHERE id = ?", newStatus, invitationID); err != nil {
+	if _, err := t.q.Exec("UPDATE invitations SET status = ?, responded_at = UTC_TIMESTAMP() WHERE id = ?", newStatus, invitationID); err != nil {
 		return err
 	}
 

@@ -64,7 +64,7 @@ func TestListAndGetStudents(t *testing.T) {
 	loner := e.insert("INSERT INTO students (first_name, last_name, email) VALUES ('Lo', 'Ner', 'lo@example.test') RETURNING id")
 	gone := e.student("Gone", g)
 	e.buddies(zed, amy, gone)
-	e.exec("UPDATE students SET deleted_at = datetime('now') WHERE id = ?", gone)
+	e.exec("UPDATE students SET deleted_at = UTC_TIMESTAMP() WHERE id = ?", gone)
 
 	list := e.admin(http.MethodGet, "/api/students", nil).status(http.StatusOK).array()
 	var names []string
@@ -365,7 +365,7 @@ func TestStudentCooldown(t *testing.T) {
 
 	e.admin(http.MethodDelete, studentPath(999, "cooldown"), nil).wantError(http.StatusNotFound, "Student not found")
 	e.admin(http.MethodPut, studentPath(999, "cooldown"), map[string]any{"days": 1}).wantError(http.StatusNotFound, "Student not found")
-	e.exec("UPDATE students SET deleted_at = datetime('now') WHERE id = ?", s)
+	e.exec("UPDATE students SET deleted_at = UTC_TIMESTAMP() WHERE id = ?", s)
 	e.admin(http.MethodPut, path, map[string]any{"days": 1}).wantError(http.StatusNotFound, "Student not found")
 }
 
@@ -399,7 +399,7 @@ func TestStudentInviteNext(t *testing.T) {
 		t.Fatal("invite-next not cleared")
 	}
 
-	e.exec("UPDATE students SET deleted_at = datetime('now') WHERE id = ?", s)
+	e.exec("UPDATE students SET deleted_at = UTC_TIMESTAMP() WHERE id = ?", s)
 	e.admin(http.MethodPut, path, map[string]any{"enabled": true}).wantError(http.StatusNotFound, "Student not found")
 }
 

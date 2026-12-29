@@ -134,7 +134,7 @@ func (s *Server) sessionRoutes() {
 		}
 
 		if ttID := session.TimetableID; ttID != nil {
-			if t, found, err := s.getTimetable(*ttID); err != nil {
+			if t, found, err := getTimetable(s.db, *ttID); err != nil {
 				return err
 			} else if found {
 				detail.Timetable = &t
@@ -150,12 +150,12 @@ func (s *Server) sessionRoutes() {
 
 		if detail.Invitations, err = db.Many[SessionInvitation](s.db, `
 			SELECT inv.id, inv.student_id,
-				s.first_name || ' ' || s.last_name AS student_name, s.membership_id AS student_membership_id,
-				ss.instructor_id, i.first_name || ' ' || i.last_name AS instructor_name,
+				CONCAT(s.first_name, ' ', s.last_name) AS student_name, s.membership_id AS student_membership_id,
+				ss.instructor_id, CONCAT(i.first_name, ' ', i.last_name) AS instructor_name,
 				d.name AS discipline_name, d.abbreviation AS discipline_abbreviation,
 				inv.status, inv.token, inv.timeslot_id, ts.start_time AS timeslot_start_time, inv.no_show,
 				g.name AS group_name, g.color AS group_color, inv.invited_at, inv.decision_log, bgm.buddy_group_id,
-				(SELECT NULLIF(group_concat(bs.first_name, ' & '), '')
+				(SELECT NULLIF(GROUP_CONCAT(bs.first_name ORDER BY bm.student_id SEPARATOR ' & '), '')
 					FROM buddy_group_members bm JOIN students bs ON bs.id = bm.student_id
 					WHERE bm.buddy_group_id = bgm.buddy_group_id AND bs.deleted_at IS NULL) AS buddy_group_name,
 				tsess.date AS session_date
@@ -235,7 +235,7 @@ func (s *Server) sessionRoutes() {
 
 		row, err := db.Get[Session](s.db, "INSERT INTO training_sessions (date, day_of_week, notes, timetable_id) VALUES (?, ?, ?, ?) RETURNING id, date, status, timetable_id, notes",
 			in.Date, dow, in.Notes, ttID)
-		if isUniqueErr(err, "training_sessions.date") {
+		if isUniqueErr(err, "training_sessions_date") {
 			httpx.Error(w, http.StatusConflict, "A training session already exists for this date")
 			return nil
 		}
@@ -276,15 +276,27 @@ func (s *Server) sessionRoutes() {
 			dow = d
 		}
 
-		row, found, err := db.One[Session](s.db, `
-			UPDATE training_sessions SET
-				date = COALESCE(?, date),
-				day_of_week = COALESCE(?, day_of_week),
-				notes = COALESCE(?, notes)
-			WHERE id = ?
-			RETURNING id, date, status, timetable_id, notes`,
-			in.Date, dow, in.Notes, id)
-		if isUniqueErr(err, "training_sessions.date") {
+		var row Session
+		var found bool
+		err = s.db.InTx(func(tx *sqlx.Tx) error {
+			res, err := tx.Exec(`
+				UPDATE training_sessions SET
+					date = COALESCE(?, date),
+					day_of_week = COALESCE(?, day_of_week),
+					notes = COALESCE(?, notes)
+				WHERE id = ?`,
+				in.Date, dow, in.Notes, id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+
+			row, found, err = getSession(tx, id)
+			return err
+		})
+		if isUniqueErr(err, "training_sessions_date") {
 			httpx.Error(w, http.StatusConflict, "A training session already exists for this date")
 			return nil
 		}
@@ -357,10 +369,11 @@ func (s *Server) sessionRoutes() {
 				}
 			}
 
-			row, err = db.Get[Session](tx, `
-				UPDATE training_sessions SET timetable_id = ? WHERE id = ?
-				RETURNING id, date, status, timetable_id, notes`,
-				next, id)
+			if _, err := tx.Exec("UPDATE training_sessions SET timetable_id = ? WHERE id = ?", next, id); err != nil {
+				return err
+			}
+
+			row, _, err = getSession(tx, id)
 			return err
 		})
 		if err != nil {
@@ -450,7 +463,7 @@ func (s *Server) sessionRoutes() {
 		}
 
 		switch {
-		case isUniqueErr(err, "session_slots.session_id", "session_slots.instructor_id"):
+		case isUniqueErr(err, "session_slots_session_instructor"):
 			httpx.Error(w, http.StatusConflict, "Instructor already assigned to this session")
 			return nil
 		case err != nil && strings.Contains(err.Error(), "FOREIGN KEY"):
@@ -783,7 +796,7 @@ func (s *Server) sessionRoutes() {
 			FROM students s
 			WHERE s.active = 1
 				AND s.deleted_at IS NULL
-				AND (s.first_name || ' ' || s.last_name LIKE ? OR s.email LIKE ?)
+				AND (CONCAT(s.first_name, ' ', s.last_name) LIKE ? OR s.email LIKE ?)
 				AND s.id NOT IN (
 					SELECT student_id FROM invitations WHERE session_id = ? AND status IN ('scheduled', 'sending', 'invited', 'email_failed', 'confirmed')
 				)
@@ -1397,6 +1410,6 @@ func (s *Server) sessionFull(sessionID int64) (bool, error) {
 					(SELECT COUNT(*) FROM timeslots WHERE timetable_id = ts.timetable_id) AS total,
 				(SELECT COUNT(*) FROM invitations WHERE session_id = ts.id AND status = 'confirmed') AS confirmed
 			FROM training_sessions ts WHERE ts.id = ?
-		)`, sessionID)
+		) AS counts`, sessionID)
 	return full, err
 }

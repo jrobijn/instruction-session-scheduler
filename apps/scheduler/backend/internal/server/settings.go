@@ -16,18 +16,18 @@ func clubDays(q db.Querier) string    { return db.Setting(q, "club_days", "0|1|2
 func (s *Server) settingsRoutes() {
 	s.adminRoute("GET /api/settings", func(w http.ResponseWriter, r *http.Request) error {
 		type setting struct {
-			Key   string `db:"key"`
+			Name  string `db:"name"`
 			Value string `db:"value"`
 		}
 
-		entries, err := db.Many[setting](s.db, "SELECT key, value FROM settings")
+		entries, err := db.Many[setting](s.db, "SELECT name, value FROM settings")
 		if err != nil {
 			return err
 		}
 
 		settings := make(map[string]string, len(entries))
 		for _, st := range entries {
-			settings[st.Key] = st.Value
+			settings[st.Name] = st.Value
 		}
 
 		httpx.OK(w, settings)
@@ -64,7 +64,7 @@ func (s *Server) settingsRoutes() {
 			}
 		}
 
-		if _, err := s.db.Exec("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, value); err != nil {
+		if _, err := s.db.Exec("INSERT INTO settings (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)", key, value); err != nil {
 			return err
 		}
 
