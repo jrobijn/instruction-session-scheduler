@@ -1,0 +1,44 @@
+# MariaDB for local development and the Go tests. Not for production (docker-compose.yml):
+# the passwords are fixed and durability is traded for speed.
+#
+#   docker compose -f docker-compose.dev.yml up -d --build
+#
+# migrate brings the app databases up to date and exits; run the command again after adding a
+# migration (--build picks up the new one). The scheduler connects as scheduler/scheduler to
+# the scheduler database. The tests connect as root and create a throwaway database per test
+# (see TEST_DB_DSN).
+services:
+  mariadb:
+    image: mariadb:12.3
+    environment:
+      MARIADB_ROOT_PASSWORD: dev
+      MARIADB_DATABASE: scheduler
+      MARIADB_USER: scheduler
+      MARIADB_PASSWORD: scheduler
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_uca1400_as_ci
+      # Tests create and drop many databases; skip flushing to disk on every commit.
+      - --innodb-flush-log-at-trx-commit=0
+      - --innodb-doublewrite=0
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    build:
+      context: .
+      dockerfile: database/Dockerfile
+    environment:
+      MIGRATE_DSN: root:dev@tcp(mariadb:3306)/
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+volumes:
+  mariadb-data:
